@@ -24,6 +24,7 @@ import {
   loadBuiltinSkillRegistrations,
 } from '../../features/builtin-skills/registry.js';
 import { parseJsonc } from '../../utils/jsonc.js';
+import { isTruthyProviderFlag } from '../../../scripts/lib/provider-env-helpers.mjs';
 import {
   READ_BUDGET_STATE_FILENAME,
   measureReadBudget,
@@ -1309,8 +1310,8 @@ export function loadPreToolBatchSnapshot(
       claudeModel: stringValue(environment.CLAUDE_MODEL),
       anthropicModel: stringValue(environment.ANTHROPIC_MODEL),
       anthropicBaseUrl: stringValue(environment.ANTHROPIC_BASE_URL),
-      useBedrock: environment.CLAUDE_CODE_USE_BEDROCK === '1',
-      useVertex: environment.CLAUDE_CODE_USE_VERTEX === '1',
+      useBedrock: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_BEDROCK),
+      useVertex: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_VERTEX),
       configuredAgentModels,
       agentDefinitionModels,
       copilotDefaults,

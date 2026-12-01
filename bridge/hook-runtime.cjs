@@ -1405,6 +1405,10 @@ var init_ssrf_guard = __esm({
 });
 
 // src/config/models.ts
+function isTruthyProviderFlag2(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
 function nonEmpty(value) {
   const trimmed = value?.trim();
   return trimmed || void 0;
@@ -1512,10 +1516,10 @@ function shouldAutoForceInherit() {
   if (process.env.OMC_ROUTING_FORCE_INHERIT === "true") {
     return true;
   }
-  if (process.env.CLAUDE_CODE_USE_BEDROCK === "1") {
+  if (isTruthyProviderFlag2(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     return true;
   }
-  if (process.env.CLAUDE_CODE_USE_VERTEX === "1") {
+  if (isTruthyProviderFlag2(process.env.CLAUDE_CODE_USE_VERTEX)) {
     return true;
   }
   const directModelValues = getDirectProviderDetectionModelEnvValues();
@@ -1745,7 +1749,7 @@ async function renameWithRetry(tempPath, filePath, maxAttempts = 10, delayMs = 3
   }
 }
 function writeAllSync(fd, content, label) {
-  const bytes = Buffer.from(content, "utf-8");
+  const bytes = typeof content === "string" ? Buffer.from(content, "utf-8") : Buffer.from(content);
   let offset = 0;
   while (offset < bytes.length) {
     const written = fsSync.writeSync(fd, bytes, offset, bytes.length - offset);
@@ -7779,8 +7783,21 @@ function claudeStartupDialogIn(tail, captured) {
   }
   return footer ? "claude_fullscreen_renderer" : "claude_startup_dialog_unidentified";
 }
+function claudeTrustDialogDrawing(lines) {
+  const question = lines.findLastIndex((_, index) => claudeTrustQuestionStartsAt(lines, index));
+  if (question < 0) return false;
+  const below = lines.slice(question + 1);
+  if (below.some((line) => /^(?:❯\s*)?Yes,\s*(?:proceed|I trust this folder)\b/i.test(line))) return false;
+  const prompt = below.findLastIndex((line) => PANE_PATTERNS.claude.idlePromptLine.test(line));
+  if (prompt < 0) return false;
+  const drawn = squeeze(below[prompt].replace(PANE_PATTERNS.claude.idlePromptLine, ""));
+  const after = below.slice(prompt + 1);
+  const startsYes = (text) => CLAUDE_TRUST_CHOICES.some((choice) => choice.startsWith(text));
+  if ("No,exit".startsWith(drawn)) return after.length === 0 || after.length === 1 && startsYes(squeeze(after[0]));
+  return after.length === 0 && /^(?:❯\s*)?No,\s*exit$/i.test(below[prompt - 1] ?? "") && startsYes(drawn);
+}
 function detectClaudeStartupDialog(captured) {
-  return claudeStartupDialogIn(claudeDialogTail(captured), captured);
+  return claudeStartupDialogIn(claudeDialogTail(captured), captured) ?? (claudeTrustDialogDrawing(paneLines(captured)) ? "claude_startup_dialog_unidentified" : null);
 }
 function detectTrustPrompt(lines, kinds) {
   const tail = lines.slice(-12);
@@ -9821,10 +9838,12 @@ __export(tmux_session_exports, {
   observeTeamSessionTargetPresence: () => observeTeamSessionTargetPresence,
   observeTmuxServerIdentity: () => observeTmuxServerIdentity,
   paneCopyModeObservation: () => paneCopyModeObservation,
+  paneCurrentCommandLooksReady: () => paneCurrentCommandLooksReady,
   paneHasActiveTask: () => paneHasActiveTask,
   paneHasTrustPrompt: () => paneHasTrustPrompt,
   paneLooksReady: () => paneLooksReady,
   powershellQuote: () => powershellQuote,
+  privateTmuxSocketDirectory: () => privateTmuxSocketDirectory,
   probeStartupPaneActivity: () => probeStartupPaneActivity,
   proveWorkerPaneOwnership: () => proveWorkerPaneOwnership,
   providerForTeamTarget: () => providerForTeamTarget,
@@ -9878,8 +9897,11 @@ function buildDetachedTmuxServerKeepaliveArgs(socketPath) {
     "off"
   ];
 }
+function privateTmuxSocketDirectory() {
+  return process.platform === "darwin" || process.platform === "linux" ? "/tmp" : (0, import_os4.tmpdir)();
+}
 function buildPrivateTmuxSocketPath() {
-  const socketDirectory = process.platform === "darwin" || process.platform === "linux" ? "/tmp" : (0, import_os4.tmpdir)();
+  const socketDirectory = privateTmuxSocketDirectory();
   const socketPath = (0, import_path15.join)(
     socketDirectory,
     `o-${process.pid.toString(36)}-${Date.now().toString(36)}-${(0, import_crypto5.randomUUID)().slice(0, 8)}.sock`
@@ -14595,13 +14617,16 @@ __export(tmux_detector_exports, {
   isPaneAlive: () => isPaneAlive,
   isTmuxAvailable: () => isTmuxAvailable,
   listTmuxPanes: () => listTmuxPanes,
+  listTmuxPanesStrict: () => listTmuxPanesStrict,
+  panelQuotaTmux: () => panelQuotaTmux,
   revalidateBlockedHerdrPanes: () => revalidateBlockedHerdrPanes,
   revalidateBlockedPanes: () => revalidateBlockedPanes,
   scanForBlockedHerdrPanes: () => scanForBlockedHerdrPanes,
   scanForBlockedPanes: () => scanForBlockedPanes,
   sendHerdrResumeSequence: () => sendHerdrResumeSequence,
   sendResumeSequence: () => sendResumeSequence,
-  sendToPane: () => sendToPane
+  sendToPane: () => sendToPane,
+  sendToPaneOutcome: () => sendToPaneOutcome
 });
 function isValidPaneId2(paneId) {
   return /^%\d+$/.test(paneId);
@@ -14731,21 +14756,105 @@ function parseTmuxPanes(result) {
   }
   return panes;
 }
-function listTmuxPanesStrict() {
-  if (!isTmuxAvailable()) {
-    return null;
-  }
+function onSocket(socket, args) {
+  return socket === void 0 ? args : ["-S", socket, ...args];
+}
+function isNoServerError(error) {
+  const failure = error;
+  const text = `${String(failure?.message ?? "")} ${String(failure?.stderr ?? "")}`;
+  return /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(text);
+}
+function tmuxWord(word) {
+  return PLAIN_TMUX_WORD.test(word) ? word : `"${word.replace(/[\\"$]/g, "\\$&")}"`;
+}
+function tmuxCall(socket, server, command) {
+  if (server === void 0) return { args: onSocket(socket, command), marker: null };
+  if (!SERVER_VALUE.test(server)) return null;
+  const marker = `OMC_QUOTA_GUARD_FAIL_${(0, import_node_crypto6.randomBytes)(6).toString("hex")}`;
+  return {
+    args: onSocket(socket, ["if-shell", "-F", `#{==:#{pid}:#{start_time},${server}}`, command.map(tmuxWord).join(" "), `display-message -p ${marker}`]),
+    marker
+  };
+}
+function listPanesAt(socket, withServer) {
   try {
-    const format = "#{session_name}:#{window_index}.#{pane_index} #{pane_id} #{pane_active} #{window_name} #{pane_title}";
-    const result = tmuxExec(["list-panes", "-a", "-F", format], {
+    const format = (withServer ? "#{pid}:#{start_time} " : "") + "#{session_name}:#{window_index}.#{pane_index} #{pane_id} #{pane_active} #{window_name} #{pane_title}";
+    const result = tmuxExec(onSocket(socket, ["list-panes", "-a", "-F", format]), {
       stripTmux: true,
       timeout: 5e3
     });
+    if (withServer) {
+      const panes = [];
+      for (const line of result.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const split = line.indexOf(" ");
+        const server = line.slice(0, split);
+        if (!/^\d+:\d+$/.test(server)) return null;
+        for (const pane of parseTmuxPanes(line.slice(split + 1))) panes.push({ ...pane, server });
+      }
+      return panes;
+    }
     return parseTmuxPanes(result);
   } catch (error) {
+    if (isNoServerError(error)) return "absent";
     console.error("[TmuxDetector] Error listing panes:", error);
     return null;
   }
+}
+function listTmuxPanesStrict(withServer = false) {
+  if (!isTmuxAvailable()) {
+    return null;
+  }
+  const panes = listPanesAt(void 0, withServer);
+  return panes === "absent" ? null : panes;
+}
+function privateTmuxSockets() {
+  if (process.platform === "win32") return [];
+  const directory = privateTmuxSocketDirectory();
+  let names;
+  try {
+    names = (0, import_node_fs5.readdirSync)(directory);
+  } catch (error) {
+    return error?.code === "ENOENT" ? [] : null;
+  }
+  const sockets = [];
+  for (const name of names) {
+    if (!PRIVATE_SOCKET_NAME.test(name)) continue;
+    const path3 = (0, import_node_path8.join)(directory, name);
+    try {
+      const stat = (0, import_node_fs5.lstatSync)(path3);
+      if (stat.isSocket() && stat.uid === process.getuid?.()) sockets.push(path3);
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null;
+    }
+  }
+  return sockets;
+}
+function ambientTmuxSocket() {
+  const socket = (process.env.TMUX ?? "").split(",")[0] ?? "";
+  return socket.startsWith("/") && !/[\u0000-\u001f\u007f]/.test(socket) ? socket : null;
+}
+function listPanelQuotaPanes() {
+  if (!isTmuxAvailable()) {
+    return null;
+  }
+  const panes = [];
+  const listedServers = /* @__PURE__ */ new Set();
+  let running = 0;
+  const privateSockets = privateTmuxSockets();
+  if (privateSockets === null) return null;
+  const ambient = ambientTmuxSocket();
+  const sockets = [.../* @__PURE__ */ new Set([...privateSockets, ...ambient === null ? [] : [ambient]])];
+  for (const socket of [void 0, ...sockets]) {
+    const listed = listPanesAt(socket, true);
+    if (listed === null) return null;
+    if (listed === "absent") continue;
+    running++;
+    if (listed.length > 0 && listed.every((pane) => pane.server !== void 0 && listedServers.has(pane.server))) continue;
+    for (const pane of listed) if (pane.server !== void 0) listedServers.add(pane.server);
+    panes.push(...socket === void 0 ? listed : listed.map((pane) => ({ ...pane, socket })));
+  }
+  return running > 0 ? panes : null;
 }
 function listTmuxPanes() {
   return listTmuxPanesStrict() ?? [];
@@ -14767,7 +14876,7 @@ function isPaneAlive(paneId) {
     return false;
   }
 }
-function capturePaneContentStrict(paneId, lines) {
+function capturePaneContentStrict(paneId, lines, socket, server) {
   if (!isTmuxAvailable()) {
     return null;
   }
@@ -14780,10 +14889,13 @@ function capturePaneContentStrict(paneId, lines) {
   }
   const safeLines = Math.max(1, Math.min(100, Math.floor(lines)));
   try {
-    const result = tmuxExec(["capture-pane", "-t", paneId, "-p", "-S", `-${safeLines}`], {
+    const call = tmuxCall(socket, server, ["capture-pane", "-t", paneId, "-p", "-S", `-${safeLines}`]);
+    if (call === null) return null;
+    const result = tmuxExec(call.args, {
       stripTmux: true,
       timeout: 5e3
     });
+    if (call.marker !== null && result.includes(call.marker)) return null;
     return result;
   } catch (error) {
     console.error(`[TmuxDetector] Error capturing pane ${paneId}:`, error);
@@ -14908,34 +15020,59 @@ function sendResumeSequence(paneId) {
     return false;
   }
 }
-function sendToPane(paneId, text, pressEnter = true) {
+function tmuxCallSentNothing(error) {
+  const failure = error;
+  if (typeof failure?.status === "number" && failure.status !== 0 && !failure.signal) return true;
+  return failure?.code === "ENOENT" || failure?.code === "EACCES";
+}
+function sendToPaneOutcome(paneId, text, pressEnter = true, socket, server) {
   if (!isTmuxAvailable()) {
-    return false;
+    return "not_attempted";
   }
   if (isHerdrPaneId(paneId)) {
-    return false;
+    return "not_attempted";
   }
   if (!isValidPaneId2(paneId)) {
     console.error(`[TmuxDetector] Invalid pane ID format: ${paneId}`);
-    return false;
+    return "not_attempted";
+  }
+  let sanitizedText;
+  try {
+    sanitizedText = sanitizeForTmux(text);
+  } catch (error) {
+    console.error(`[TmuxDetector] Error sending to pane ${paneId}:`, error);
+    return "not_attempted";
   }
   try {
-    const sanitizedText = sanitizeForTmux(text);
-    tmuxExec(["send-keys", "-t", paneId, "-l", sanitizedText], {
+    const call = tmuxCall(socket, server, ["send-keys", "-t", paneId, "-l", sanitizedText]);
+    if (call === null) return "not_attempted";
+    const printed = tmuxExec(call.args, {
       stripTmux: true,
       timeout: 2e3
     });
-    if (pressEnter) {
-      tmuxExec(["send-keys", "-t", paneId, "Enter"], {
+    if (call.marker !== null && printed.includes(call.marker)) return "not_attempted";
+  } catch (error) {
+    console.error(`[TmuxDetector] Error sending to pane ${paneId}:`, error);
+    return tmuxCallSentNothing(error) ? "not_attempted" : "unconfirmed";
+  }
+  if (pressEnter) {
+    try {
+      const call = tmuxCall(socket, server, ["send-keys", "-t", paneId, "Enter"]);
+      if (call === null) return "unconfirmed";
+      const printed = tmuxExec(call.args, {
         stripTmux: true,
         timeout: 2e3
       });
+      if (call.marker !== null && printed.includes(call.marker)) return "unconfirmed";
+    } catch (error) {
+      console.error(`[TmuxDetector] Error sending to pane ${paneId}:`, error);
+      return "unconfirmed";
     }
-    return true;
-  } catch (error) {
-    console.error(`[TmuxDetector] Error sending to pane ${paneId}:`, error);
-    return false;
   }
+  return "delivered";
+}
+function sendToPane(paneId, text, pressEnter = true) {
+  return sendToPaneOutcome(paneId, text, pressEnter) === "delivered";
 }
 function isHerdrDetectorEnabled(env = process.env) {
   return resolveTeamMultiplexer(void 0, env) === "herdr";
@@ -15043,10 +15180,90 @@ function formatBlockedPanesSummary(blockedPanes) {
   }
   return lines.join("\n");
 }
-var RATE_LIMIT_PATTERNS, CLAUDE_CODE_PATTERNS, OMC_HUD_STATUS_LINE_PATTERN, OMC_HUD_MODE_LINE_PATTERN, SAVED_TRANSCRIPT_COMMAND_PATTERN, SAVED_TRANSCRIPT_LABEL_PATTERN, OMC_HUD_RATE_LIMIT_SCREEN_PATTERNS, WEEKLY_RATE_LIMIT_PATTERN, GIT_OUTPUT_LINE_PATTERNS, WAITING_PATTERNS, LIVE_RESUME_OPTION_PATTERN, LIVE_CONFIRMATION_PROMPT_PATTERN, LIVE_MENU_OPTION_PATTERN, LIVE_MENU_QUESTION_PATTERN, LIVE_MENU_DIVIDER_PATTERN, LIVE_MENU_LABEL_PATTERN;
+function paneProviderRunning(paneId, socket, server) {
+  if (!isTmuxAvailable() || !isValidPaneId2(paneId)) {
+    return null;
+  }
+  try {
+    const call = tmuxCall(socket, server, ["display-message", "-t", paneId, "-p", "#{pane_dead} #{pane_pid} #{pane_current_command}"]);
+    if (call === null) return null;
+    const status = tmuxExec(call.args, { stripTmux: true, stdio: "pipe", timeout: 3e3 }).trim();
+    if (call.marker !== null && status.includes(call.marker)) return null;
+    const [dead, panePid, ...commandParts] = status.split(/\s+/);
+    if (dead === "1") {
+      return false;
+    }
+    const command = commandParts.join(" ").replace(/^-+/, "");
+    if (command === "") {
+      return null;
+    }
+    if (!paneCurrentCommandLooksReady(command)) {
+      return true;
+    }
+    return shellHasForegroundJob(panePid);
+  } catch {
+    return null;
+  }
+}
+function paneProviderIdentity(paneId, socket, server) {
+  if (!isTmuxAvailable() || !isValidPaneId2(paneId)) {
+    return null;
+  }
+  try {
+    const call = tmuxCall(socket, server, ["display-message", "-t", paneId, "-p", "#{pane_dead} #{pane_pid}"]);
+    if (call === null) return null;
+    const status = tmuxExec(call.args, { stripTmux: true, stdio: "pipe", timeout: 3e3 }).trim();
+    if (call.marker !== null && status.includes(call.marker)) return null;
+    const [dead, panePid] = status.split(/\s+/);
+    if (dead === "1" || !/^\d+$/.test(panePid ?? "")) return null;
+    const foreground = (0, import_node_child_process3.execFileSync)("ps", ["-o", "tpgid=", "-p", panePid], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3e3
+    }).trim();
+    if (!/^\d+$/.test(foreground) || Number(foreground) <= 0) return null;
+    let started = "";
+    try {
+      started = (0, import_node_child_process3.execFileSync)("ps", ["-o", "lstart=", "-p", foreground], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 3e3,
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C", LANG: "C" }
+      }).trim();
+    } catch (error) {
+      if (error?.status !== 1) return null;
+    }
+    return `${foreground}:${started}`;
+  } catch {
+    return null;
+  }
+}
+function shellHasForegroundJob(shellPid) {
+  if (!/^\d+$/.test(shellPid)) {
+    return null;
+  }
+  try {
+    const [pgid, tpgid] = (0, import_node_child_process3.execFileSync)("ps", ["-o", "pgid=,tpgid=", "-p", shellPid], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3e3
+    }).trim().split(/\s+/);
+    if (!/^\d+$/.test(pgid ?? "") || !/^-?\d+$/.test(tpgid ?? "")) {
+      return null;
+    }
+    return Number(tpgid) < 0 ? null : tpgid !== pgid;
+  } catch {
+    return null;
+  }
+}
+var import_node_child_process3, import_node_crypto6, import_node_fs5, import_node_path8, RATE_LIMIT_PATTERNS, CLAUDE_CODE_PATTERNS, OMC_HUD_STATUS_LINE_PATTERN, OMC_HUD_MODE_LINE_PATTERN, SAVED_TRANSCRIPT_COMMAND_PATTERN, SAVED_TRANSCRIPT_LABEL_PATTERN, OMC_HUD_RATE_LIMIT_SCREEN_PATTERNS, WEEKLY_RATE_LIMIT_PATTERN, GIT_OUTPUT_LINE_PATTERNS, WAITING_PATTERNS, LIVE_RESUME_OPTION_PATTERN, LIVE_CONFIRMATION_PROMPT_PATTERN, LIVE_MENU_OPTION_PATTERN, LIVE_MENU_QUESTION_PATTERN, LIVE_MENU_DIVIDER_PATTERN, LIVE_MENU_LABEL_PATTERN, SERVER_VALUE, PLAIN_TMUX_WORD, PRIVATE_SOCKET_NAME, panelQuotaTmux;
 var init_tmux_detector = __esm({
   "src/features/rate-limit-wait/tmux-detector.ts"() {
     "use strict";
+    import_node_child_process3 = require("node:child_process");
+    import_node_crypto6 = require("node:crypto");
+    import_node_fs5 = require("node:fs");
+    import_node_path8 = require("node:path");
     init_tmux_utils();
     init_pane_fresh_capture();
     init_herdr_session();
@@ -15122,6 +15339,17 @@ var init_tmux_detector = __esm({
     LIVE_MENU_QUESTION_PATTERN = /^\s*what (?:would you like|do you want) to do\?\s*$/i;
     LIVE_MENU_DIVIDER_PATTERN = /^\s*[-─━═]+\s*$/;
     LIVE_MENU_LABEL_PATTERN = /^\s*options:\s*$/i;
+    SERVER_VALUE = /^\d+:\d+$/;
+    PLAIN_TMUX_WORD = /^[A-Za-z0-9_.%:@+=,-]+$/;
+    PRIVATE_SOCKET_NAME = /^o-[0-9a-z]+-[0-9a-z]+-[0-9a-f]{8}\.sock$/;
+    panelQuotaTmux = {
+      // null when the inventory cannot be read (tmux missing, server unreachable, timeout): the pass keeps its saved waits.
+      listPanes: () => listPanelQuotaPanes(),
+      capture: (pane, lines) => capturePaneContentStrict(pane.id, lines, pane.socket, pane.server),
+      sendContinue: (pane) => sendToPaneOutcome(pane.id, "continue", true, pane.socket, pane.server),
+      providerRunning: (pane) => paneProviderRunning(pane.id, pane.socket, pane.server),
+      providerIdentity: (pane) => paneProviderIdentity(pane.id, pane.socket, pane.server)
+    };
   }
 });
 
@@ -22102,6 +22330,12 @@ function getSkillsDir() {
 // src/hooks/pre-tool-enforcer/snapshot.ts
 init_jsonc();
 
+// scripts/lib/provider-env-helpers.mjs
+function isTruthyProviderFlag(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
+
 // scripts/lib/read-budget-preflight.mjs
 var import_fs2 = require("fs");
 var import_path3 = require("path");
@@ -23310,8 +23544,8 @@ function loadPreToolBatchSnapshot(envelope, dependencies = {}) {
       claudeModel: stringValue(environment.CLAUDE_MODEL),
       anthropicModel: stringValue(environment.ANTHROPIC_MODEL),
       anthropicBaseUrl: stringValue(environment.ANTHROPIC_BASE_URL),
-      useBedrock: environment.CLAUDE_CODE_USE_BEDROCK === "1",
-      useVertex: environment.CLAUDE_CODE_USE_VERTEX === "1",
+      useBedrock: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_BEDROCK),
+      useVertex: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_VERTEX),
       configuredAgentModels,
       agentDefinitionModels,
       copilotDefaults,
@@ -24500,8 +24734,8 @@ function planPreToolBatch(envelope, snapshot, modelRoutingOverrides = {}) {
 }
 
 // src/hooks/pre-tool-enforcer/effects.ts
-var import_node_fs5 = require("node:fs");
-var import_node_path8 = require("node:path");
+var import_node_fs6 = require("node:fs");
+var import_node_path9 = require("node:path");
 init_atomic_write();
 init_mode_state_io();
 init_notifications();
@@ -25542,9 +25776,9 @@ function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function inspectJsonRecord(path3) {
-  if (!(0, import_node_fs5.existsSync)(path3)) return { status: "missing" };
+  if (!(0, import_node_fs6.existsSync)(path3)) return { status: "missing" };
   try {
-    const parsed = JSON.parse((0, import_node_fs5.readFileSync)(path3, "utf8"));
+    const parsed = JSON.parse((0, import_node_fs6.readFileSync)(path3, "utf8"));
     return isRecord5(parsed) ? { status: "valid", value: parsed } : { status: "corrupt" };
   } catch {
     return { status: "corrupt" };
@@ -25614,7 +25848,7 @@ function reserveAndPlanPreToolBatch(envelope, snapshot, modelRoutingOverrides = 
       reason: "Invalid force-delegation observation timestamp."
     };
   }
-  const path3 = (0, import_node_path8.join)(snapshot.stateDir, FORCE_DELEGATION_STATE_FILE);
+  const path3 = (0, import_node_path9.join)(snapshot.stateDir, FORCE_DELEGATION_STATE_FILE);
   try {
     const locked = withStateFileMutationLock(path3, () => {
       const lockNowMs = Date.now();
@@ -25723,7 +25957,7 @@ function writeForceDelegationAttemptLocked(payload, disposition) {
     return { status: "failed" };
   }
   try {
-    const path3 = (0, import_node_path8.join)(payload.stateDir, FORCE_DELEGATION_STATE_FILE);
+    const path3 = (0, import_node_path9.join)(payload.stateDir, FORCE_DELEGATION_STATE_FILE);
     const locked = withStateFileMutationLock(path3, () => {
       const lockNowSec = Math.floor(Date.now() / 1e3);
       const inspected = inspectJsonRecord(path3);
@@ -25786,8 +26020,8 @@ function writeForceDelegationAttemptLocked(payload, disposition) {
   }
 }
 function recordReadBudgetWarningLocked(payload) {
-  if (!payload.intentId || !(0, import_node_path8.isAbsolute)(payload.path) || !validEpochSeconds(payload.observedAtSec, Math.floor(Date.now() / 1e3))) return { status: "failed" };
-  const path3 = (0, import_node_path8.join)(payload.stateDir, READ_BUDGET_STATE_FILENAME);
+  if (!payload.intentId || !(0, import_node_path9.isAbsolute)(payload.path) || !validEpochSeconds(payload.observedAtSec, Math.floor(Date.now() / 1e3))) return { status: "failed" };
+  const path3 = (0, import_node_path9.join)(payload.stateDir, READ_BUDGET_STATE_FILENAME);
   try {
     const locked = withStateFileMutationLock(path3, () => {
       const lockNowSec = Math.floor(Date.now() / 1e3);
@@ -25829,7 +26063,7 @@ function recordReadBudgetWarningLocked(payload) {
 }
 function advisoryPath(stateDir, sessionId) {
   if (sessionId && !SESSION_ID_PATTERN3.test(sessionId)) return null;
-  return sessionId ? (0, import_node_path8.join)(stateDir, "sessions", sessionId, ADVISORY_STATE_FILE) : (0, import_node_path8.join)(stateDir, ADVISORY_STATE_FILE);
+  return sessionId ? (0, import_node_path9.join)(stateDir, "sessions", sessionId, ADVISORY_STATE_FILE) : (0, import_node_path9.join)(stateDir, ADVISORY_STATE_FILE);
 }
 function advisoryEntries(value, referenceMs) {
   const entries = isRecord5(value?.entries) ? value.entries : {};

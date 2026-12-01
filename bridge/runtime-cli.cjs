@@ -1903,6 +1903,10 @@ var init_ssrf_guard = __esm({
 });
 
 // src/config/models.ts
+function isTruthyProviderFlag(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
 function nonEmpty(value) {
   const trimmed = value?.trim();
   return trimmed || void 0;
@@ -2000,7 +2004,7 @@ function hasBedrockModelId(modelIds) {
   return false;
 }
 function isBedrock() {
-  if (process.env.CLAUDE_CODE_USE_BEDROCK === "1") {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     return true;
   }
   return hasBedrockModelId(getProviderDetectionModelEnvValues());
@@ -2018,7 +2022,7 @@ function isProviderSpecificModelId(modelId) {
   return false;
 }
 function isVertexAI() {
-  if (process.env.CLAUDE_CODE_USE_VERTEX === "1") {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_VERTEX)) {
     return true;
   }
   return hasVertexModelId(getProviderDetectionModelEnvValues());
@@ -2039,10 +2043,10 @@ function shouldAutoForceInherit() {
   if (process.env.OMC_ROUTING_FORCE_INHERIT === "true") {
     return true;
   }
-  if (process.env.CLAUDE_CODE_USE_BEDROCK === "1") {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     return true;
   }
-  if (process.env.CLAUDE_CODE_USE_VERTEX === "1") {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_VERTEX)) {
     return true;
   }
   const directModelValues = getDirectProviderDetectionModelEnvValues();
@@ -4129,8 +4133,21 @@ function claudeStartupDialogIn(tail, captured) {
   }
   return footer ? "claude_fullscreen_renderer" : "claude_startup_dialog_unidentified";
 }
+function claudeTrustDialogDrawing(lines) {
+  const question = lines.findLastIndex((_, index) => claudeTrustQuestionStartsAt(lines, index));
+  if (question < 0) return false;
+  const below = lines.slice(question + 1);
+  if (below.some((line) => /^(?:❯\s*)?Yes,\s*(?:proceed|I trust this folder)\b/i.test(line))) return false;
+  const prompt = below.findLastIndex((line) => PANE_PATTERNS.claude.idlePromptLine.test(line));
+  if (prompt < 0) return false;
+  const drawn = squeeze(below[prompt].replace(PANE_PATTERNS.claude.idlePromptLine, ""));
+  const after = below.slice(prompt + 1);
+  const startsYes = (text) => CLAUDE_TRUST_CHOICES.some((choice) => choice.startsWith(text));
+  if ("No,exit".startsWith(drawn)) return after.length === 0 || after.length === 1 && startsYes(squeeze(after[0]));
+  return after.length === 0 && /^(?:❯\s*)?No,\s*exit$/i.test(below[prompt - 1] ?? "") && startsYes(drawn);
+}
 function detectClaudeStartupDialog(captured) {
-  return claudeStartupDialogIn(claudeDialogTail(captured), captured);
+  return claudeStartupDialogIn(claudeDialogTail(captured), captured) ?? (claudeTrustDialogDrawing(paneLines(captured)) ? "claude_startup_dialog_unidentified" : null);
 }
 function detectTrustPrompt(lines, kinds) {
   const tail = lines.slice(-12);
@@ -9323,10 +9340,12 @@ __export(tmux_session_exports, {
   observeTeamSessionTargetPresence: () => observeTeamSessionTargetPresence,
   observeTmuxServerIdentity: () => observeTmuxServerIdentity,
   paneCopyModeObservation: () => paneCopyModeObservation,
+  paneCurrentCommandLooksReady: () => paneCurrentCommandLooksReady,
   paneHasActiveTask: () => paneHasActiveTask,
   paneHasTrustPrompt: () => paneHasTrustPrompt,
   paneLooksReady: () => paneLooksReady,
   powershellQuote: () => powershellQuote,
+  privateTmuxSocketDirectory: () => privateTmuxSocketDirectory,
   probeStartupPaneActivity: () => probeStartupPaneActivity,
   proveWorkerPaneOwnership: () => proveWorkerPaneOwnership,
   providerForTeamTarget: () => providerForTeamTarget,
@@ -9380,8 +9399,11 @@ function buildDetachedTmuxServerKeepaliveArgs(socketPath) {
     "off"
   ];
 }
+function privateTmuxSocketDirectory() {
+  return process.platform === "darwin" || process.platform === "linux" ? "/tmp" : (0, import_os6.tmpdir)();
+}
 function buildPrivateTmuxSocketPath() {
-  const socketDirectory = process.platform === "darwin" || process.platform === "linux" ? "/tmp" : (0, import_os6.tmpdir)();
+  const socketDirectory = privateTmuxSocketDirectory();
   const socketPath = (0, import_path16.join)(
     socketDirectory,
     `o-${process.pid.toString(36)}-${Date.now().toString(36)}-${(0, import_crypto7.randomUUID)().slice(0, 8)}.sock`

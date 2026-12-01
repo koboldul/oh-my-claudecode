@@ -22,6 +22,7 @@ import {
 import { ensureSessionEndResident } from './lib/session-end-resident-control.mjs';
 import { pathIdentity, publishCacheOccupancy, readOccupiedPluginRoots } from './lib/cache-occupancy.mjs';
 import { loadContextText } from './lib/context-text-loader.mjs';
+import { isTruthyProviderFlag } from './lib/provider-env-helpers.mjs';
 
 // Detached update-cache refresh: argv flag and the child's overall deadline.
 const REFRESH_UPDATE_CACHE_FLAG = '--refresh-update-cache';
@@ -922,9 +923,7 @@ function validateCwd(candidate) {
   return null;
 }
 
-function isTruthyProviderFlag(value) {
-  return value === '1' || value === 'true';
-}
+// isTruthyProviderFlag is imported from ./lib/provider-env-helpers.mjs
 
 // The first non-blank of CLAUDE_MODEL and ANTHROPIC_MODEL, trimmed ('' when neither is set).
 function getSessionModelId() {

@@ -2072,7 +2072,7 @@ function renameSyncWithRetry(tempPath, filePath, renameImpl, maxAttempts = 10, d
   }
 }
 function writeAllSync(fd, content, label) {
-  const bytes = Buffer.from(content, "utf-8");
+  const bytes = typeof content === "string" ? Buffer.from(content, "utf-8") : Buffer.from(content);
   let offset = 0;
   while (offset < bytes.length) {
     const written = fsSync.writeSync(fd, bytes, offset, bytes.length - offset);

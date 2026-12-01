@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { getOmcRoot, resolveSessionStatePaths, } from '../../lib/worktree-paths.js';
 import { getSkillsDir, loadBuiltinSkillRegistrations, } from '../../features/builtin-skills/registry.js';
 import { parseJsonc } from '../../utils/jsonc.js';
+import { isTruthyProviderFlag } from '../../../scripts/lib/provider-env-helpers.mjs';
 import { READ_BUDGET_STATE_FILENAME, measureReadBudget, prepareReadBudget, pruneReadBudgetWarnings, } from '../../../scripts/lib/read-budget-preflight.mjs';
 import { PRE_TOOL_MAX_FUTURE_SKEW_MS, PRE_TOOL_MIN_EPOCH_MS, PRE_TOOL_SNAPSHOT_VERSION, } from './types.js';
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/;
@@ -990,8 +991,8 @@ export function loadPreToolBatchSnapshot(envelope, dependencies = {}) {
             claudeModel: stringValue(environment.CLAUDE_MODEL),
             anthropicModel: stringValue(environment.ANTHROPIC_MODEL),
             anthropicBaseUrl: stringValue(environment.ANTHROPIC_BASE_URL),
-            useBedrock: environment.CLAUDE_CODE_USE_BEDROCK === '1',
-            useVertex: environment.CLAUDE_CODE_USE_VERTEX === '1',
+            useBedrock: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_BEDROCK),
+            useVertex: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_VERTEX),
             configuredAgentModels,
             agentDefinitionModels,
             copilotDefaults,

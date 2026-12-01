@@ -27,6 +27,19 @@ const TIER_ENV_KEYS: Record<ModelTier, readonly string[]> = {
 };
 
 /**
+ * Parse a provider flag env var that accepts both "1" and "true" (case-insensitive).
+ * Returns true only when the value (after trim) equals "1" or "true" (case-insensitive).
+ * Empty strings, "0", "false", and null/undefined return false.
+ *
+ * This matches SessionStart's behavior: CLAUDE_CODE_USE_BEDROCK=true
+ * or CLAUDE_CODE_USE_BEDROCK=1 both enable Bedrock.
+ */
+function isTruthyProviderFlag(value: string | undefined): boolean {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+/**
  * Canonical Claude family defaults.
  * Keep these date-less so version bumps are a one-line edit per family.
  */
@@ -295,7 +308,7 @@ function hasBedrockModelId(modelIds: readonly string[]): boolean {
  */
 export function isBedrock(): boolean {
   // Primary signal: Claude Code's own env var
-  if (process.env.CLAUDE_CODE_USE_BEDROCK === '1') {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     return true;
   }
 
@@ -370,7 +383,7 @@ export function isSubagentSafeModelId(modelId: string): boolean {
  * expects full Vertex model paths.
  */
 export function isVertexAI(): boolean {
-  if (process.env.CLAUDE_CODE_USE_VERTEX === '1') {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_VERTEX)) {
     return true;
   }
 
@@ -458,11 +471,11 @@ export function shouldAutoForceInherit(): boolean {
     return true;
   }
 
-  if (process.env.CLAUDE_CODE_USE_BEDROCK === '1') {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     return true;
   }
 
-  if (process.env.CLAUDE_CODE_USE_VERTEX === '1') {
+  if (isTruthyProviderFlag(process.env.CLAUDE_CODE_USE_VERTEX)) {
     return true;
   }
 

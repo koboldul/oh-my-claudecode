@@ -907,8 +907,8 @@ function executeClaudeMdTransaction(request) {
 // src/cli/claude-md-coordinator.ts
 hardenWindowsExeSearch();
 var CLAUDE_MD_COORDINATOR_SCHEMA_VERSION = 1;
-var COMPILED_ENGINE_VERSION = true ? "5.8.8" : "";
-var COMPILED_SOURCE_SHA256 = true ? "efb5a0c5c103c84585425ecbf01689d078e2a2619299e0807b7613923be96c9c" : "";
+var COMPILED_ENGINE_VERSION = true ? "5.8.9" : "";
+var COMPILED_SOURCE_SHA256 = true ? "8f2c33d85e5ebd73906a3bf55e6124a2afae844eeab08a9e5cbd521d768a7fb4" : "";
 function runClaudeMdCoordinatorHandshake() {
   if (!COMPILED_ENGINE_VERSION || !COMPILED_SOURCE_SHA256) {
     return { exitCode: 2, response: coordinatorError(2, "Coordinator build handshake is unavailable") };
