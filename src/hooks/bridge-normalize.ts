@@ -449,6 +449,9 @@ function normalizeEventPayload(
   );
   const status = firstDefinedField(raw, ['status']);
   const eventKey = hookType.replace(/[^a-z]/gi, '').toLowerCase();
+  const toolUseId = eventKey === 'posttoolusefailure' && !hasOwn(raw, 'toolCalls')
+    ? firstStringField(raw, hostFieldKeys(host, 'tool_use_id', 'toolUseId', 'toolCallId'))
+    : undefined;
   const sessionEndReason = eventKey === 'sessionend'
     ? firstStringField(raw, ['reason'])
     : undefined;
@@ -491,6 +494,7 @@ function normalizeEventPayload(
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(message !== undefined ? { message } : {}),
     ...(parts !== undefined ? { parts } : {}),
+    ...(toolUseId !== undefined ? { toolUseId } : {}),
     ...(toolOutput !== undefined ? { toolOutput } : {}),
     ...(toolError !== undefined ? { toolError } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -1067,6 +1071,7 @@ export function normalizeHookEnvelope(raw: unknown, hookType?: string): Canonica
   return {
     ...detected,
     hookType: canonicalHookType,
+    nativeHookType: inferHookType(raw),
     sessionId,
     directory,
     transcriptPath,

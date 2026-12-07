@@ -18,16 +18,15 @@ function stripTrailingSep(p) {
   return p === parse(p).root ? p : p.slice(0, -1);
 }
 function getClaudeConfigDir() {
-  const home = homedir();
   const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
   if (!configured) {
-    return stripTrailingSep(normalize(join(home, ".claude")));
+    return stripTrailingSep(normalize(join(homedir(), ".claude")));
   }
   if (configured === "~") {
-    return stripTrailingSep(normalize(home));
+    return stripTrailingSep(normalize(homedir()));
   }
   if (configured.startsWith("~/") || configured.startsWith("~\\")) {
-    return stripTrailingSep(normalize(join(home, configured.slice(2))));
+    return stripTrailingSep(normalize(join(homedir(), configured.slice(2))));
   }
   return stripTrailingSep(normalize(configured));
 }
@@ -1804,7 +1803,7 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
           continue;
         }
         if (Date.now() >= deadline) throw new Error("process_identity_lock_timeout");
-        await new Promise((resolve14) => setTimeout(resolve14, 25));
+        await new Promise((resolve15) => setTimeout(resolve15, 25));
         continue;
       }
       try {
@@ -1825,7 +1824,7 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
           }
         }
         if (Date.now() >= deadline) throw new Error("process_identity_lock_timeout");
-        await new Promise((resolve14) => setTimeout(resolve14, 25));
+        await new Promise((resolve15) => setTimeout(resolve15, 25));
       }
     }
     return await fn();
@@ -2053,10 +2052,11 @@ var init_semver_compare = __esm({
 });
 
 // src/utils/cache-occupancy.ts
-import { existsSync as existsSync6, readdirSync as readdirSync3, lstatSync as lstatSync4, readFileSync as readFileSync5, unlinkSync as unlinkSync4 } from "fs";
+import { existsSync as existsSync6, readdirSync as readdirSync3, lstatSync as lstatSync4, readFileSync as readFileSync5, readlinkSync as readlinkSync2, unlinkSync as unlinkSync4 } from "fs";
+import { type as osType } from "os";
 import { mkdir, writeFile, rename, rm } from "fs/promises";
 import { createHash as createHash4, randomUUID as randomUUID3 } from "crypto";
-import { dirname as dirname7, join as join8, resolve as resolve5 } from "path";
+import { dirname as dirname7, isAbsolute as isAbsolute4, join as join8, resolve as resolve5, sep as sep4 } from "path";
 var init_cache_occupancy = __esm({
   "src/utils/cache-occupancy.ts"() {
     "use strict";
@@ -2065,8 +2065,8 @@ var init_cache_occupancy = __esm({
 });
 
 // src/utils/plugin-cache-validation.ts
-import { basename as basename4, dirname as dirname8, isAbsolute as isAbsolute4, join as join9, parse as parse3, resolve as resolve6 } from "path";
-import { existsSync as existsSync7, lstatSync as lstatSync5, readFileSync as readFileSync6, readlinkSync as readlinkSync2, readdirSync as readdirSync4, statSync as statSync2 } from "fs";
+import { basename as basename4, dirname as dirname8, isAbsolute as isAbsolute5, join as join9, parse as parse3, resolve as resolve6 } from "path";
+import { existsSync as existsSync7, lstatSync as lstatSync5, readFileSync as readFileSync6, readlinkSync as readlinkSync3, readdirSync as readdirSync4, statSync as statSync2 } from "fs";
 var PLUGIN_ROOT_REQUIREMENTS;
 var init_plugin_cache_validation = __esm({
   "src/utils/plugin-cache-validation.ts"() {
@@ -2288,14 +2288,8 @@ function validateUrlForSSRF(urlString) {
   if (parsed.username || parsed.password) {
     return { allowed: false, reason: "URLs with embedded credentials are not allowed" };
   }
-  const dangerousPaths = [
-    "/metadata",
-    "/meta-data",
-    "/latest/meta-data",
-    "/computeMetadata"
-  ];
   const pathLower = parsed.pathname.toLowerCase();
-  for (const dangerous of dangerousPaths) {
+  for (const dangerous of DANGEROUS_PATHS) {
     if (pathLower.startsWith(dangerous)) {
       return {
         allowed: false,
@@ -2305,7 +2299,28 @@ function validateUrlForSSRF(urlString) {
   }
   return { allowed: true };
 }
-function validateAnthropicBaseUrl(urlString) {
+function isAllowedLoopbackProxyUrl(urlString, port) {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:") return false;
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname !== "127.0.0.1" && hostname !== "localhost") return false;
+  if (parsed.port !== String(port)) return false;
+  if (parsed.username || parsed.password) return false;
+  const pathLower = parsed.pathname.toLowerCase();
+  return !DANGEROUS_PATHS.some((dangerous) => pathLower.startsWith(dangerous));
+}
+function validateAnthropicBaseUrl(urlString, options) {
+  if (isAllowedLoopbackProxyUrl(urlString, options?.allowLoopbackPort)) {
+    return { allowed: true };
+  }
   const result = validateUrlForSSRF(urlString);
   if (!result.allowed) {
     return result;
@@ -2321,7 +2336,7 @@ function validateAnthropicBaseUrl(urlString) {
   }
   return { allowed: true };
 }
-var BLOCKED_HOST_PATTERNS, ALLOWED_SCHEMES;
+var BLOCKED_HOST_PATTERNS, ALLOWED_SCHEMES, DANGEROUS_PATHS;
 var init_ssrf_guard = __esm({
   "src/utils/ssrf-guard.ts"() {
     "use strict";
@@ -2356,10 +2371,22 @@ var init_ssrf_guard = __esm({
       // IPv6-mapped IPv4 expanded forms
     ];
     ALLOWED_SCHEMES = ["https:", "http:"];
+    DANGEROUS_PATHS = [
+      "/metadata",
+      "/meta-data",
+      "/latest/meta-data",
+      "/computeMetadata"
+    ];
   }
 });
 
 // src/config/models.ts
+function loopbackProxyPort() {
+  const raw = process.env.OMC_ALLOW_LOOPBACK_PROXY_PORT;
+  if (!raw || !/^\d+$/.test(raw)) return void 0;
+  const port = Number(raw);
+  return port >= 1 && port <= 65535 ? port : void 0;
+}
 function isTruthyProviderFlag(value) {
   const normalized = String(value ?? "").trim().toLowerCase();
   return normalized === "1" || normalized === "true";
@@ -2512,7 +2539,7 @@ function shouldAutoForceInherit() {
   }
   const baseUrl = process.env.ANTHROPIC_BASE_URL || "";
   if (baseUrl) {
-    const validation = validateAnthropicBaseUrl(baseUrl);
+    const validation = validateAnthropicBaseUrl(baseUrl, { allowLoopbackPort: loopbackProxyPort() });
     if (!validation.allowed) {
       console.error(`[SSRF Guard] Rejecting ANTHROPIC_BASE_URL: ${validation.reason}`);
       return true;
@@ -3354,7 +3381,7 @@ var init_team_name = __esm({
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync as existsSync10 } from "node:fs";
-import { isAbsolute as isAbsolute5 } from "node:path";
+import { isAbsolute as isAbsolute6 } from "node:path";
 function parseHerdrEnvelope(stdout) {
   const trimmed = stdout.trim();
   if (trimmed.length === 0) {
@@ -3388,7 +3415,7 @@ function extractErrorDetail(stderr) {
 }
 function resolveHerdrBinary(env = process.env) {
   const pinned = env.HERDR_BIN_PATH?.trim();
-  if (pinned && isAbsolute5(pinned) && existsSync10(pinned)) {
+  if (pinned && isAbsolute6(pinned) && existsSync10(pinned)) {
     return pinned;
   }
   return "herdr";
@@ -3684,7 +3711,7 @@ import {
   execSync,
   spawnSync
 } from "child_process";
-import { basename as basename5, isAbsolute as isAbsolute6, win32 as win32Path } from "path";
+import { basename as basename5, isAbsolute as isAbsolute7, win32 as win32Path } from "path";
 import { promisify as promisify2 } from "util";
 function tmuxEnv() {
   const { TMUX: _, PSMUX_SESSION: __, ...env } = process.env;
@@ -3779,7 +3806,7 @@ function resolveTmuxBinaryPath() {
     if (result.status !== 0) return "tmux";
     const candidates = result.stdout?.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) ?? [];
     const first = candidates[0];
-    if (first && (isAbsolute6(first) || win32Path.isAbsolute(first))) {
+    if (first && (isAbsolute7(first) || win32Path.isAbsolute(first))) {
       return first;
     }
   } catch {
@@ -4148,9 +4175,15 @@ var init_process_start_identity = __esm({
 
 // src/platform/process-utils.ts
 import { execFileSync as execFileSync4, execFile as execFile3, spawnSync as spawnSync2 } from "child_process";
-import { readFileSync as readFileSync9 } from "fs";
+import { existsSync as existsSync11, readFileSync as readFileSync9 } from "fs";
+import { createRequire as createRequire2 } from "module";
+import { dirname as dirname11, resolve as resolve7 } from "path";
+import { fileURLToPath as fileURLToPath2 } from "url";
 import { promisify as promisify3 } from "util";
 import * as fsPromises from "fs/promises";
+function processIdentityAuthority() {
+  return requireProcessIdentity(processIdentityPath);
+}
 function processGroupIdSync(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (process.platform === "linux") {
@@ -4267,7 +4300,7 @@ function getProcessStartIdentitySync(pid) {
   if (process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(pid) || process.env.OMC_TEST_FILE_LOCK_PROCESS_START_UNKNOWN_PID === String(pid)) {
     return null;
   }
-  if (pid === process.pid && currentProcessStartIdentitySync !== void 0) {
+  if (pid === process.pid && process.platform !== "win32" && currentProcessStartIdentitySync !== void 0) {
     return currentProcessStartIdentitySync;
   }
   let identity = null;
@@ -4301,7 +4334,16 @@ function getProcessStartIdentitySync(pid) {
       identity = isProcessAlive(pid) ? null : "absent";
     }
   } else if (process.platform === "win32") {
+    if (pid === process.pid) {
+      const raw = processIdentityAuthority().readSelfSync(5e3);
+      return raw ? canonicalSyncIdentityFromTicks(raw) ?? null : null;
+    }
+    const startedAt = process.hrtime.bigint();
+    const permit = processIdentityAuthority().acquireProbePermitSync(5e3);
+    if (!permit) return null;
     try {
+      const remaining = Math.floor(5e3 - Number(process.hrtime.bigint() - startedAt) / 1e6);
+      if (remaining <= 0) return null;
       const stdout = execFileSync4(
         "powershell",
         [
@@ -4313,13 +4355,15 @@ function getProcessStartIdentitySync(pid) {
         {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
-          timeout: 5e3,
+          timeout: remaining,
           windowsHide: true
         }
       );
       identity = parseWindowsProcessStartIdentity(stdout) ?? null;
     } catch {
       try {
+        const remaining = Math.floor(5e3 - Number(process.hrtime.bigint() - startedAt) / 1e6);
+        if (remaining <= 0) return null;
         const stdout = execFileSync4(
           "wmic",
           [
@@ -4333,7 +4377,7 @@ function getProcessStartIdentitySync(pid) {
           {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
-            timeout: 1e3,
+            timeout: Math.min(1e3, remaining),
             windowsHide: true
           }
         );
@@ -4341,9 +4385,11 @@ function getProcessStartIdentitySync(pid) {
       } catch {
         identity = isProcessAlive(pid) ? null : "absent";
       }
+    } finally {
+      permit.release();
     }
   }
-  if (pid === process.pid && identity !== null && identity !== "absent") {
+  if (pid === process.pid && process.platform !== "win32" && identity !== null && identity !== "absent") {
     currentProcessStartIdentitySync = identity;
   }
   return identity;
@@ -4502,45 +4548,73 @@ function windowsProcessStartIdentitiesMatch(actual, expected) {
   if (!actualAuthority || !expectedAuthority) return void 0;
   return actualAuthority.exact && expectedAuthority.exact ? actualAuthority.minimum === expectedAuthority.minimum : actualAuthority.normalized === expectedAuthority.normalized;
 }
+function canonicalSyncIdentityFromTicks(identity) {
+  const authority = windowsProcessStartAuthority(identity);
+  return authority?.exact ? authority.normalized : void 0;
+}
 function abortReason(signal) {
   return signal.reason instanceof Error ? signal.reason : new Error("process identity warm-up aborted");
 }
-function execFileForIdentity(command, args, timeoutMs, signal, onProbeSpawn) {
-  return new Promise((resolve14, reject) => {
-    if (signal?.aborted) {
-      reject(abortReason(signal));
-      return;
-    }
-    let child;
-    try {
-      child = execFile3(
-        command,
-        [...args],
-        {
-          encoding: "utf8",
-          signal,
-          timeout: Math.max(1, Math.floor(timeoutMs)),
-          windowsHide: true
-        },
-        (error, stdout) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve14(stdout);
-        }
-      );
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    if (Number.isInteger(child.pid) && child.pid > 0) {
-      try {
-        onProbeSpawn?.(child.pid);
-      } catch {
-      }
-    }
+async function execFileForIdentity(command, args, timeoutMs, signal, onProbeSpawn) {
+  const startedAt = process.hrtime.bigint();
+  const permit = await processIdentityAuthority().acquireProbePermit({
+    deadlineAt: Date.now() + timeoutMs,
+    signal
   });
+  if (!permit) {
+    if (signal?.aborted) throw abortReason(signal);
+    throw new Error("process identity probe admission unavailable");
+  }
+  try {
+    if (signal?.aborted) throw abortReason(signal);
+    const remaining = Math.floor(timeoutMs - Number(process.hrtime.bigint() - startedAt) / 1e6);
+    if (remaining <= 0) throw new Error("process identity probe deadline elapsed");
+    return await new Promise((resolve15, reject) => {
+      if (signal?.aborted) {
+        reject(abortReason(signal));
+        return;
+      }
+      let child;
+      let closed = false;
+      let outcome;
+      const finish = () => {
+        if (!closed || !outcome) return;
+        if (outcome.error) reject(outcome.error);
+        else resolve15(outcome.stdout);
+      };
+      try {
+        child = execFile3(
+          command,
+          [...args],
+          {
+            encoding: "utf8",
+            signal,
+            timeout: remaining,
+            windowsHide: true
+          },
+          (error, stdout) => {
+            outcome = { error, stdout };
+            finish();
+          }
+        );
+        child.once("close", () => {
+          closed = true;
+          finish();
+        });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      if (Number.isInteger(child.pid) && child.pid > 0) {
+        try {
+          onProbeSpawn?.(child.pid);
+        } catch {
+        }
+      }
+    });
+  } finally {
+    permit.release();
+  }
 }
 async function getProcessStartIdentityWindows(pid, deadlineAt, signal, onProbeSpawn) {
   for (const executable of ["pwsh", "powershell"]) {
@@ -4591,7 +4665,9 @@ async function getProcessStartIdentityWindows(pid, deadlineAt, signal, onProbeSp
 }
 async function getProcessStartIdentity(pid, deadlineAt) {
   if (!Number.isInteger(pid) || pid <= 0 || isDeadlineExceeded(deadlineAt)) return null;
-  if (process.platform === "win32") return getProcessStartIdentityWindows(pid, deadlineAt);
+  if (process.platform === "win32") {
+    return pid === process.pid ? processIdentityAuthority().warmSelf({ deadlineAt }) : getProcessStartIdentityWindows(pid, deadlineAt);
+  }
   const synchronousIdentity = getProcessStartIdentitySync(pid);
   if (synchronousIdentity === "absent") return null;
   if (synchronousIdentity !== null) return synchronousIdentity;
@@ -4623,12 +4699,24 @@ async function isProcessIdentityLive(pid, expectedStartIdentity, deadlineAt) {
   if (identity === null) return isProcessAlive(pid) ? "unknown" : "dead";
   return identity === expected ? "live" : "mismatch";
 }
-var execFileAsync2, currentProcessStartIdentitySync, WINDOWS_EPOCH_TICKS, WINDOWS_MAX_TICKS;
+var execFileAsync2, requireProcessIdentity, processIdentityDirectory, defaultProcessIdentity, processIdentityPath, currentProcessStartIdentitySync, WINDOWS_EPOCH_TICKS, WINDOWS_MAX_TICKS;
 var init_process_utils = __esm({
   "src/platform/process-utils.ts"() {
     "use strict";
     init_process_start_identity();
     execFileAsync2 = promisify3(execFile3);
+    requireProcessIdentity = createRequire2(
+      import.meta.url || (typeof __filename === "string" ? __filename : process.cwd() + "/")
+    );
+    processIdentityDirectory = dirname11(
+      import.meta.url ? fileURLToPath2(import.meta.url) : __filename
+    );
+    defaultProcessIdentity = resolve7(processIdentityDirectory, "../../scripts/lib/process-identity.cjs");
+    processIdentityPath = [
+      resolve7(processIdentityDirectory, "../scripts/lib/process-identity.cjs"),
+      defaultProcessIdentity,
+      resolve7(processIdentityDirectory, "../../../scripts/lib/process-identity.cjs")
+    ].find(existsSync11) ?? defaultProcessIdentity;
     WINDOWS_EPOCH_TICKS = 621355968000000000n;
     WINDOWS_MAX_TICKS = 3155378975999999999n;
   }
@@ -4694,7 +4782,7 @@ async function renameWithRetry(tempPath, filePath, maxAttempts = 10, delayMs = 3
       }
       lastError = error;
       if (attempt < maxAttempts - 1) {
-        await new Promise((resolve14) => setTimeout(resolve14, delayMs));
+        await new Promise((resolve15) => setTimeout(resolve15, delayMs));
       }
     }
   }
@@ -5422,7 +5510,7 @@ function withFileLockSync(lockPath, fn, opts) {
   }
 }
 function sleep(ms) {
-  return new Promise((resolve14) => setTimeout(resolve14, ms));
+  return new Promise((resolve15) => setTimeout(resolve15, ms));
 }
 async function acquireFileLock(lockPath, opts) {
   const staleLockMs = opts?.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
@@ -5475,7 +5563,7 @@ var init_file_lock = __esm({
 
 // src/lib/host-load-gate.ts
 import { cpus, freemem, loadavg, totalmem } from "os";
-import { existsSync as existsSync12, readdirSync as readdirSync7 } from "fs";
+import { existsSync as existsSync13, readdirSync as readdirSync7 } from "fs";
 import { join as join14 } from "path";
 var init_host_load_gate = __esm({
   "src/lib/host-load-gate.ts"() {
@@ -5486,9 +5574,9 @@ var init_host_load_gate = __esm({
 
 // src/team/worker-launch-ack.ts
 import { createHash as createHash5, randomBytes, randomUUID as randomUUID6 } from "node:crypto";
-import { constants as constants3, existsSync as existsSync13 } from "node:fs";
-import { link, lstat as lstat2, mkdir as mkdir2, mkdtemp, open as open2, readFile as readFile3, rm as rm2, unlink as unlink2, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname13, isAbsolute as isAbsolute7, join as join15, relative as relative5, resolve as resolve7, sep as sep4 } from "node:path";
+import { constants as constants3, existsSync as existsSync14 } from "node:fs";
+import { link, lstat as lstat2, mkdir as mkdir2, mkdtemp, open as open2, readFile as readFile3, rename as rename3, rm as rm2, unlink as unlink2, writeFile as writeFile2 } from "node:fs/promises";
+import { dirname as dirname14, isAbsolute as isAbsolute8, join as join15, relative as relative5, resolve as resolve8, sep as sep5 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 function buildWindowsSupervisorSource() {
   return [
@@ -5611,11 +5699,11 @@ function buildWindowsSupervisorSource() {
 }
 function canonicalAuthorityDigest(input) {
   const env = Object.fromEntries(Object.entries(input.providerEnv).sort(([a], [b]) => a.localeCompare(b)));
-  const payload = JSON.stringify({ protocol: WORKER_LAUNCH_AUTHORITY_PROTOCOL, nonce: input.containmentNonce ?? "", supervisor_source_sha256: input.supervisorSourceSha256 ?? "", identity: identityOf(input.identity), provider_argv: [...input.providerArgv], provider_env: env, cwd: resolve7(input.cwd) });
+  const payload = JSON.stringify({ protocol: WORKER_LAUNCH_AUTHORITY_PROTOCOL, nonce: input.containmentNonce ?? "", supervisor_source_sha256: input.supervisorSourceSha256 ?? "", identity: identityOf(input.identity), provider_argv: [...input.providerArgv], provider_env: env, cwd: resolve8(input.cwd) });
   return createHash5("sha256").update(payload, "utf8").digest("hex");
 }
 function sleep2(ms) {
-  return new Promise((resolve14) => setTimeout(resolve14, ms));
+  return new Promise((resolve15) => setTimeout(resolve15, ms));
 }
 function isExactText(value) {
   return typeof value === "string" && value.length > 0 && value === value.trim();
@@ -5750,7 +5838,7 @@ async function isCurrentLaunchIdentity(currentPath, identity) {
   return current.kind === "value" && identityMatches(current.value, identity);
 }
 async function writeExclusiveAtomic(path4, value) {
-  await mkdir2(dirname13(path4), { recursive: true });
+  await mkdir2(dirname14(path4), { recursive: true });
   const candidate = `${path4}.candidate.${process.pid}.${randomUUID6()}`;
   const handle = await open2(candidate, "wx", 384);
   try {
@@ -5766,7 +5854,7 @@ async function writeExclusiveAtomic(path4, value) {
   }
 }
 async function writeExclusiveTextAtomic(path4, value) {
-  await mkdir2(dirname13(path4), { recursive: true });
+  await mkdir2(dirname14(path4), { recursive: true });
   const candidate = `${path4}.candidate.${process.pid}.${randomUUID6()}`;
   const handle = await open2(candidate, "wx", 384);
   try {
@@ -5780,6 +5868,47 @@ async function writeExclusiveTextAtomic(path4, value) {
   } finally {
     await unlink2(candidate).catch(() => void 0);
   }
+}
+async function persistWorkerLaunchFencedCapture(attempt, capture) {
+  const path4 = `${attempt.decisionPath}.retired.fenced-capture`;
+  const candidate = `${path4}.candidate.${process.pid}.${randomUUID6()}`;
+  try {
+    await mkdir2(dirname14(path4), { recursive: true });
+    const handle = await open2(candidate, "wx", 384);
+    try {
+      await handle.writeFile(JSON.stringify({
+        ...identityOf(attempt),
+        kind: "worker_launch_fenced_capture",
+        capture,
+        written_at: (/* @__PURE__ */ new Date()).toISOString()
+      }), "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename3(candidate, path4);
+    return true;
+  } catch {
+    await unlink2(candidate).catch(() => void 0);
+    return false;
+  }
+}
+async function addToWorkerLaunchFencedCapture(attempt, items) {
+  const earlier = await readJson(`${attempt.decisionPath}.retired.fenced-capture`);
+  let held = [];
+  if (earlier.kind === "malformed") return false;
+  if (earlier.kind === "value") {
+    const record = earlier.value;
+    if (!identityMatches(earlier.value, attempt) || record.kind !== "worker_launch_fenced_capture" || !Array.isArray(record.capture)) return false;
+    held = record.capture;
+  }
+  const known = new Set(held.map((item) => JSON.stringify(item)));
+  const added = items.filter((item) => !known.has(JSON.stringify(item)));
+  return added.length === 0 || await persistWorkerLaunchFencedCapture(attempt, [...held, ...added]);
+}
+async function discardWorkerLaunchFencedCapture(attempt) {
+  if (existsSync14(`${attempt.decisionPath}.retired`)) return;
+  await unlink2(`${attempt.decisionPath}.retired.fenced-capture`).catch(() => void 0);
 }
 function parseExactInteger2(raw) {
   const trimmed = raw.trim();
@@ -5836,7 +5965,7 @@ async function prepareWorkerLaunchAttempt(input) {
     runtimeCliPath: input.runtimeCliPath,
     ...input.context ? { context: input.context } : {}
   };
-  if (existsSync13(attempt.expectedPath) || existsSync13(attempt.ackPath) || existsSync13(attempt.decisionPath) || existsSync13(attempt.startedPath) || existsSync13(attempt.transportOwnerPath) || existsSync13(attempt.bootstrapDescriptorPath) || existsSync13(attempt.wrapperPath) || existsSync13(attempt.transportCleanupCompletePath)) {
+  if (existsSync14(attempt.expectedPath) || existsSync14(attempt.ackPath) || existsSync14(attempt.decisionPath) || existsSync14(attempt.startedPath) || existsSync14(attempt.transportOwnerPath) || existsSync14(attempt.bootstrapDescriptorPath) || existsSync14(attempt.wrapperPath) || existsSync14(attempt.transportCleanupCompletePath)) {
     throw new Error("worker_launch_attempt_path_conflict");
   }
   await writeExclusiveAtomic(attempt.expectedPath, identity);
@@ -5918,7 +6047,7 @@ function buildWorkerLaunchBootstrapSpec(attempt, providerArgv, cwd, options = {}
     buildWindowsBatchProviderLine(providerArgv);
   }
   const providerEnv = normalizeProviderEnvironment(options.providerEnv, options.platform ?? process.platform);
-  const absoluteCwd = resolve7(cwd);
+  const absoluteCwd = resolve8(cwd);
   const containmentNonce = randomUUID6();
   const supervisorSourceSha256 = createHash5("sha256").update(buildWindowsSupervisorSource(), "utf8").digest("hex");
   return {
@@ -5943,8 +6072,8 @@ function buildWorkerLaunchBootstrapSpec(attempt, providerArgv, cwd, options = {}
   };
 }
 function attemptTransportPathsAreDeterministic(attempt) {
-  const expectedRoot = dirname13(attempt.expectedPath);
-  return isDeterministicTransportPath(attempt.expectedPath, attempt.transportOwnerPath, "transport-owner.json") && isDeterministicTransportPath(attempt.expectedPath, attempt.bootstrapDescriptorPath, WORKER_LAUNCH_BOOTSTRAP_DESCRIPTOR_FILE) && isDeterministicTransportPath(attempt.expectedPath, attempt.wrapperPath, "launch.cmd") && isDeterministicTransportPath(attempt.expectedPath, attempt.transportCleanupCompletePath, "transport-cleanup-complete.json") && resolve7(attempt.expectedPath) === resolve7(join15(expectedRoot, "expected.json"));
+  const expectedRoot = dirname14(attempt.expectedPath);
+  return isDeterministicTransportPath(attempt.expectedPath, attempt.transportOwnerPath, "transport-owner.json") && isDeterministicTransportPath(attempt.expectedPath, attempt.bootstrapDescriptorPath, WORKER_LAUNCH_BOOTSTRAP_DESCRIPTOR_FILE) && isDeterministicTransportPath(attempt.expectedPath, attempt.wrapperPath, "launch.cmd") && isDeterministicTransportPath(attempt.expectedPath, attempt.transportCleanupCompletePath, "transport-cleanup-complete.json") && resolve8(attempt.expectedPath) === resolve8(join15(expectedRoot, "expected.json"));
 }
 function transportOwnerMatches(value, attempt, authorityDigest) {
   if (!identityMatches(value, attempt) || typeof value !== "object" || value === null || value.kind !== WORKER_LAUNCH_TRANSPORT_OWNER_KIND) return false;
@@ -5954,7 +6083,7 @@ function cleanupProofMatches(value, attempt) {
   return identityMatches(value, attempt) && typeof value === "object" && value !== null && value.kind === WORKER_LAUNCH_TRANSPORT_CLEANUP_KIND && isExactText(value.reason) && typeof value.written_at === "string" && Number.isFinite(Date.parse(value.written_at));
 }
 function windowsWrapperRelativePath(cwd, wrapperPath) {
-  const relativePath = relative5(resolve7(cwd), resolve7(wrapperPath)).replace(/\//g, "\\");
+  const relativePath = relative5(resolve8(cwd), resolve8(wrapperPath)).replace(/\//g, "\\");
   if (!relativePath || relativePath.startsWith("\\") || /^[A-Za-z]:/.test(relativePath) || !/^[A-Za-z0-9._\\-]+$/.test(relativePath)) {
     throw new Error("worker_launch_transport_relative_path_invalid");
   }
@@ -6025,7 +6154,7 @@ async function materializeWorkerLaunchTransport(input) {
         await writeExclusiveAtomic(attempt.transportOwnerPath, owner);
         ownerCreated = true;
       }
-      if (existsSync13(attempt.bootstrapDescriptorPath) || existsSync13(attempt.wrapperPath)) {
+      if (existsSync14(attempt.bootstrapDescriptorPath) || existsSync14(attempt.wrapperPath)) {
         throw new Error("worker_launch_transport_path_conflict");
       }
       await writeExclusiveAtomic(attempt.bootstrapDescriptorPath, spec);
@@ -6039,19 +6168,19 @@ async function materializeWorkerLaunchTransport(input) {
       await unlink2(attempt.wrapperPath).catch(() => {
         cleanupVerified = false;
       });
-      cleanupVerified &&= !existsSync13(attempt.wrapperPath);
+      cleanupVerified &&= !existsSync14(attempt.wrapperPath);
     }
     if (descriptorCreated) {
       await unlink2(attempt.bootstrapDescriptorPath).catch(() => {
         cleanupVerified = false;
       });
-      cleanupVerified &&= !existsSync13(attempt.bootstrapDescriptorPath);
+      cleanupVerified &&= !existsSync14(attempt.bootstrapDescriptorPath);
     }
     if (ownerCreated) {
       await unlink2(attempt.transportOwnerPath).catch(() => {
         cleanupVerified = false;
       });
-      cleanupVerified &&= !existsSync13(attempt.transportOwnerPath);
+      cleanupVerified &&= !existsSync14(attempt.transportOwnerPath);
     }
     if (!cleanupVerified) {
       const cleanupError = new Error("worker_launch_transport_partial_cleanup_unverified");
@@ -6072,7 +6201,7 @@ async function cleanupWorkerLaunchTransportUnlocked(attempt, reason) {
   if (owner.kind === "malformed" || proof.kind === "malformed") return false;
   if (owner.kind === "value" && !transportOwnerMatches(owner.value, attempt)) return false;
   if (proof.kind === "value" && !cleanupProofMatches(proof.value, attempt)) return false;
-  const hasTransportFiles = existsSync13(attempt.bootstrapDescriptorPath) || existsSync13(attempt.wrapperPath);
+  const hasTransportFiles = existsSync14(attempt.bootstrapDescriptorPath) || existsSync14(attempt.wrapperPath);
   if (owner.kind === "absent") {
     return !hasTransportFiles && (proof.kind === "absent" || cleanupProofMatches(proof.value, attempt));
   }
@@ -6082,7 +6211,7 @@ async function cleanupWorkerLaunchTransportUnlocked(attempt, reason) {
   await unlink2(attempt.wrapperPath).catch((error) => {
     if (error.code !== "ENOENT") throw error;
   });
-  if (existsSync13(attempt.bootstrapDescriptorPath) || existsSync13(attempt.wrapperPath)) return false;
+  if (existsSync14(attempt.bootstrapDescriptorPath) || existsSync14(attempt.wrapperPath)) return false;
   if (proof.kind === "absent") {
     await writeExclusiveAtomic(attempt.transportCleanupCompletePath, {
       ...identityOf(attempt),
@@ -6092,7 +6221,7 @@ async function cleanupWorkerLaunchTransportUnlocked(attempt, reason) {
     });
   }
   const completed = await readJson(attempt.transportCleanupCompletePath);
-  return completed.kind === "value" && cleanupProofMatches(completed.value, attempt) && !existsSync13(attempt.bootstrapDescriptorPath) && !existsSync13(attempt.wrapperPath);
+  return completed.kind === "value" && cleanupProofMatches(completed.value, attempt) && !existsSync14(attempt.bootstrapDescriptorPath) && !existsSync14(attempt.wrapperPath);
 }
 async function cleanupWorkerLaunchTransport(attempt, reason = "transport_cleanup") {
   if (!attemptTransportPathsAreDeterministic(attempt)) return false;
@@ -6196,8 +6325,9 @@ async function withWorkerLaunchAttemptFence(attempt, fn) {
     return { ok: false };
   }
 }
-async function retireAndCleanupCurrentWorkerLaunchAttempt(attempt, reason, cleanup) {
+async function retireAndCleanupCurrentWorkerLaunchAttempt(attempt, reason, cleanup, beforeProviderTermination) {
   const retiredPath = `${attempt.decisionPath}.retired`;
+  const fencedCapturePath = `${retiredPath}.fenced-capture`;
   const cleanupCompletePath = `${retiredPath}.cleanup-complete`;
   const finalizeCleanupUnlocked = () => finishWorkerLaunchRetirementCleanupUnlocked(attempt);
   const finalizeCleanup = async () => {
@@ -6235,8 +6365,21 @@ async function retireAndCleanupCurrentWorkerLaunchAttempt(attempt, reason, clean
           written_at: (/* @__PURE__ */ new Date()).toISOString()
         });
       }
+      if (beforeProviderTermination) {
+        const earlier = await readJson(fencedCapturePath);
+        const persisted = earlier.kind === "value" && identityMatches(earlier.value, attempt) && earlier.value.kind === "worker_launch_fenced_capture" ? earlier.value.capture : void 0;
+        let capture;
+        try {
+          capture = await beforeProviderTermination(persisted);
+        } catch {
+        }
+        if (capture !== void 0 && capture !== null && !await persistWorkerLaunchFencedCapture(attempt, capture)) {
+          return false;
+        }
+      }
       if (!await terminateWorkerLaunchProvider(attempt)) return false;
       if (!await cleanup()) return false;
+      await unlink2(fencedCapturePath).catch(() => void 0);
       if (!await cleanupWorkerLaunchTransportUnlocked(attempt, reason)) return false;
       const completed = await readJson(cleanupCompletePath);
       if (completed.kind === "absent") {
@@ -6315,7 +6458,7 @@ async function readWorkerLaunchCleanupProof(attempt, started) {
 }
 async function readWorkerLaunchProviderCompletionState(attempt, started) {
   if (started.supervisor_completion_path === void 0) return "absent";
-  if (!isExactText(started.supervisor_completion_path) || !isAbsolute7(started.supervisor_completion_path)) return "invalid";
+  if (!isExactText(started.supervisor_completion_path) || !isAbsolute8(started.supervisor_completion_path)) return "invalid";
   const bindingReceipt = await readJson(`${attempt.startedPath}.completion-binding`);
   if (bindingReceipt.kind !== "value" || !bindingReceipt.value || typeof bindingReceipt.value !== "object" || Array.isArray(bindingReceipt.value)) return "invalid";
   const bindingValue = bindingReceipt.value;
@@ -6326,14 +6469,14 @@ async function readWorkerLaunchProviderCompletionState(attempt, started) {
     authority_digest: bindingValue.authority_digest
   };
   if (!isValidCompletionBinding(completionBinding)) return "invalid";
-  const absoluteCompletionPath = resolve7(started.supervisor_completion_path);
-  const trustedTempRoot = resolve7(tmpdir2());
+  const absoluteCompletionPath = resolve8(started.supervisor_completion_path);
+  const trustedTempRoot = resolve8(tmpdir2());
   const pathParts = [];
-  let pathPart = dirname13(absoluteCompletionPath);
-  if (absoluteCompletionPath === trustedTempRoot || absoluteCompletionPath.startsWith(`${trustedTempRoot}${sep4}`)) {
-    while (pathPart !== trustedTempRoot && pathPart !== dirname13(pathPart)) {
+  let pathPart = dirname14(absoluteCompletionPath);
+  if (absoluteCompletionPath === trustedTempRoot || absoluteCompletionPath.startsWith(`${trustedTempRoot}${sep5}`)) {
+    while (pathPart !== trustedTempRoot && pathPart !== dirname14(pathPart)) {
       pathParts.push(pathPart);
-      pathPart = dirname13(pathPart);
+      pathPart = dirname14(pathPart);
     }
   } else {
     pathParts.push(pathPart);
@@ -6609,7 +6752,7 @@ async function readValidProviderStarted(attempt, options = {}) {
   if (started.kind !== "value") return null;
   if (!started.value || typeof started.value !== "object" || Array.isArray(started.value)) return null;
   const record = started.value;
-  if (!options.allowSupervisorCompletion && record.supervisor_completion_path !== void 0 && (typeof record.supervisor_completion_path !== "string" || record.supervisor_completion_path.trim().length === 0 || existsSync13(record.supervisor_completion_path))) return null;
+  if (!options.allowSupervisorCompletion && record.supervisor_completion_path !== void 0 && (typeof record.supervisor_completion_path !== "string" || record.supervisor_completion_path.trim().length === 0 || existsSync14(record.supervisor_completion_path))) return null;
   if (options.allowSupervisorCompletion && record.supervisor_completion_path !== void 0 && (typeof record.supervisor_completion_path !== "string" || record.supervisor_completion_path.trim().length === 0)) return null;
   return identityMatches(record, attempt) && record.kind === "worker_launch_provider_started" && Number.isSafeInteger(record.pid) && record.pid > 0 && typeof record.process_start_identity === "string" && record.process_start_identity.trim().length > 0 && (record.containment_nonce === void 0 || isExactText(record.containment_nonce)) && typeof record.written_at === "string" && Number.isFinite(Date.parse(record.written_at)) ? record : null;
 }
@@ -6642,7 +6785,7 @@ async function isWorkerLaunchProviderStarted(attempt) {
   return await readValidProviderStarted(attempt) !== null;
 }
 function isDeterministicTransportPath(expectedPath, candidate, fileName) {
-  return isExactText(candidate) && resolve7(candidate) === resolve7(join15(dirname13(expectedPath), fileName));
+  return isExactText(candidate) && resolve8(candidate) === resolve8(join15(dirname14(expectedPath), fileName));
 }
 function quoteWindowsCmdArgument(value) {
   if (/[\x00-\x1f]/.test(value)) throw new Error("worker_launch_provider_argv_invalid");
@@ -6697,8 +6840,8 @@ var init_worker_launch_ack = __esm({
 
 // src/team/recovery-request-store.ts
 import { createHash as createHash6, randomUUID as randomUUID7 } from "crypto";
-import { existsSync as existsSync14, linkSync as linkSync5, mkdirSync as mkdirSync6, readFileSync as readFileSync12, readdirSync as readdirSync8, renameSync as renameSync4, unlinkSync as unlinkSync8, writeFileSync as writeFileSync5 } from "fs";
-import { dirname as dirname14, join as join16 } from "path";
+import { existsSync as existsSync15, linkSync as linkSync5, mkdirSync as mkdirSync6, readFileSync as readFileSync12, readdirSync as readdirSync8, renameSync as renameSync4, unlinkSync as unlinkSync8, writeFileSync as writeFileSync5 } from "fs";
+import { dirname as dirname15, join as join16 } from "path";
 function isSafeRecoveryRequestId(requestId) {
   return requestId.length > 0 && requestId.length <= 128 && requestId !== "." && requestId !== ".." && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(requestId);
 }
@@ -6734,12 +6877,12 @@ function finalPath(cwd, requestId) {
 }
 function phaseDirectory(cwd, requestId) {
   assertSafeRecoveryRequestId(requestId);
-  return join16(dirname14(reservationPath(cwd, requestId)), "phases", requestId);
+  return join16(dirname15(reservationPath(cwd, requestId)), "phases", requestId);
 }
 function publishImmutable(target, value) {
   const bytes = canonicalize2(value);
-  mkdirSync6(dirname14(target), { recursive: true, mode: 448 });
-  const temp = join16(dirname14(target), `.${randomUUID7()}.tmp`);
+  mkdirSync6(dirname15(target), { recursive: true, mode: 448 });
+  const temp = join16(dirname15(target), `.${randomUUID7()}.tmp`);
   writeFileSync5(temp, bytes, { encoding: "utf8", mode: 384, flush: true });
   try {
     linkSync5(temp, target);
@@ -6759,13 +6902,13 @@ function publishImmutable(target, value) {
 }
 function replaceDerivedIndex(target, value) {
   const bytes = canonicalize2(value);
-  mkdirSync6(dirname14(target), { recursive: true, mode: 448 });
-  const temp = join16(dirname14(target), `.${randomUUID7()}.repair.tmp`);
+  mkdirSync6(dirname15(target), { recursive: true, mode: 448 });
+  const temp = join16(dirname15(target), `.${randomUUID7()}.repair.tmp`);
   writeFileSync5(temp, bytes, { encoding: "utf8", mode: 384, flush: true });
   try {
     renameSync4(temp, target);
   } finally {
-    if (existsSync14(temp)) unlinkSync8(temp);
+    if (existsSync15(temp)) unlinkSync8(temp);
   }
   const repaired = parseCanonical(target);
   if (!repaired || canonicalize2(repaired) !== bytes) throw new Error("immutable_recovery_record_verification_failed");
@@ -6864,7 +7007,7 @@ function resolveCanonicalRecoveryRequestId(cwd, requestId) {
     visited.add(currentRequestId);
     const reservation = readRecoveryRequestReservation(cwd, currentRequestId);
     if (!reservation) {
-      if (alias || existsSync14(reservationPath(cwd, currentRequestId))) return null;
+      if (alias || existsSync15(reservationPath(cwd, currentRequestId))) return null;
       return currentRequestId;
     }
     if (alias && !hasMatchingReservationTuple(alias, reservation)) return null;
@@ -6943,7 +7086,7 @@ function isValidRecoveryResult(value) {
 }
 function readRecoveryFinalState(cwd, requestId) {
   const path4 = finalPath(cwd, requestId);
-  if (!existsSync14(path4)) return { kind: "missing" };
+  if (!existsSync15(path4)) return { kind: "missing" };
   const final = parseCanonical(path4);
   if (!final || final.schema_version !== 1 || final.kind !== "final" || !isMatchingRecoveryFinal(final, { requestId })) {
     return { kind: "invalid" };
@@ -6953,11 +7096,11 @@ function readRecoveryFinalState(cwd, requestId) {
   const byTeam = absPath(cwd, TeamPaths.recoveryResultByTeam(reservation.workspace_hash, final.team_name, final.recovery_id));
   try {
     const expectedBytes = canonicalize2(final);
-    const indexed = existsSync14(byTeam) ? parseCanonical(byTeam) : null;
+    const indexed = existsSync15(byTeam) ? parseCanonical(byTeam) : null;
     if (!indexed || canonicalize2(indexed) !== expectedBytes) {
       const lockPath = absPath(cwd, TeamPaths.recoveryFinalIndexLock(reservation.workspace_hash, final.team_name, final.recovery_id));
       withProcessIdentityFileLockSync(lockPath, () => {
-        const current = existsSync14(byTeam) ? parseCanonical(byTeam) : null;
+        const current = existsSync15(byTeam) ? parseCanonical(byTeam) : null;
         if (!current || canonicalize2(current) !== expectedBytes) replaceDerivedIndex(byTeam, final);
       });
     }
@@ -7044,8 +7187,8 @@ var init_recovery_request_store = __esm({
 
 // src/team/team-instance.ts
 import { randomUUID as randomUUID8 } from "node:crypto";
-import { lstat as lstat3, mkdir as mkdir3, readFile as readFile4, readdir, rename as rename3, rm as rm3, unlink as unlink3, writeFile as writeFile3 } from "node:fs/promises";
-import { basename as basename8, dirname as dirname15, join as join17, resolve as resolve8 } from "node:path";
+import { lstat as lstat3, mkdir as mkdir3, readFile as readFile4, readdir, rename as rename4, rm as rm3, unlink as unlink3, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename8, dirname as dirname16, join as join17, resolve as resolve9 } from "node:path";
 function fail(code, message = code) {
   throw new TeamInstanceError(code, message);
 }
@@ -7166,7 +7309,7 @@ async function assertScaleUpRecoveryPathsSafe(binding, operationId) {
   }
 }
 function canonicalPath(path4) {
-  return resolve8(path4);
+  return resolve9(path4);
 }
 function sameBinding(a, b) {
   return a.instance_id === b.instance_id && a.team_name === b.team_name && canonicalTeamCwd(a.cwd) === b.cwd && a.workspace_hash === b.workspace_hash && canonicalTeamStatePath(b.cwd, a.state_root) === canonicalPath(b.state_root);
@@ -7209,11 +7352,11 @@ async function pathKind(path4) {
 }
 async function defaultPublish(path4, value) {
   const bytes = JSON.stringify(value, null, 2);
-  await mkdir3(dirname15(path4), { recursive: true, mode: 448 });
+  await mkdir3(dirname16(path4), { recursive: true, mode: 448 });
   const tempPath = `${path4}.tmp.${process.pid}.${randomUUID8()}`;
   try {
     await writeFile3(tempPath, bytes, { encoding: "utf8", mode: 384, flag: "wx" });
-    await rename3(tempPath, path4);
+    await rename4(tempPath, path4);
     const persisted = JSON.parse(await readFile4(path4, "utf8"));
     if (stableJson(persisted) !== stableJson(value)) {
       throw new Error("publication_verification_failed");
@@ -7260,7 +7403,7 @@ async function publishCleanupReceipt(record, io, path4 = record.receipt_path) {
   }
 }
 async function publishInitialCleanupReceipt(record, io) {
-  const cleanupRoot = dirname15(record.receipt_path);
+  const cleanupRoot = dirname16(record.receipt_path);
   const stagingRoot = `${cleanupRoot}.staging-${process.pid}-${randomUUID8()}`;
   let published = false;
   try {
@@ -7272,7 +7415,7 @@ async function publishInitialCleanupReceipt(record, io) {
     await mkdir3(stagingRoot, { recursive: true, mode: 448 });
     const stagedReceiptPath = join17(stagingRoot, "cleanup.json");
     await publishCleanupReceipt(record, io, stagedReceiptPath);
-    await rename3(stagingRoot, cleanupRoot);
+    await rename4(stagingRoot, cleanupRoot);
     published = true;
     await verifyPublished(record.receipt_path, record);
   } catch (error) {
@@ -7324,7 +7467,7 @@ async function hasHistoricalCleanupAuthority(binding) {
   const root = expectedPaths(binding).cleanupRoot;
   const kind = await pathKind(root);
   if (kind !== "missing") return true;
-  const parent = dirname15(root);
+  const parent = dirname16(root);
   try {
     const entries = await readdir(parent);
     return entries.some((entry) => entry.startsWith(`${basename8(root)}.staging-`));
@@ -7603,9 +7746,9 @@ async function retireTeamScaleUpWorktreeRecoveryEvidenceUnderLock(input, proof) 
   if (await pathKind(paths.retiredOperationRoot) !== "missing") {
     fail("team_instance_authority_corrupt", "scale_up_recovery_retired_root_conflict");
   }
-  await mkdir3(dirname15(paths.retiredOperationRoot), { recursive: true, mode: 448 });
+  await mkdir3(dirname16(paths.retiredOperationRoot), { recursive: true, mode: 448 });
   try {
-    await rename3(paths.operationRoot, paths.retiredOperationRoot);
+    await rename4(paths.operationRoot, paths.retiredOperationRoot);
   } catch (error) {
     throw new TeamInstanceError(
       "team_instance_remove_failed",
@@ -7787,10 +7930,10 @@ async function renameIntoDetachedRoot(binding, options) {
   if (sourceKind === "missing" && destinationKind !== "missing") return;
   if (sourceKind !== "directory") fail("team_instance_state_corrupt", "team_state_root_not_directory");
   if (destinationKind !== "missing") fail("team_instance_cleanup_inconsistent", "both_state_and_detached_roots_exist");
-  await mkdir3(dirname15(paths.detached), { recursive: true, mode: 448 });
+  await mkdir3(dirname16(paths.detached), { recursive: true, mode: 448 });
   try {
     if (options.io?.renameStateRoot) await options.io.renameStateRoot(binding.state_root, paths.detached);
-    else await rename3(binding.state_root, paths.detached);
+    else await rename4(binding.state_root, paths.detached);
   } catch (error) {
     throw new TeamInstanceError("team_instance_rename_failed", `state_root_detach_failed:${String(error)}`, { cause: error });
   }
@@ -8006,9 +8149,9 @@ __export(runtime_owner_client_exports, {
 });
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash7, randomUUID as randomUUID9 } from "node:crypto";
-import { existsSync as existsSync15, readdirSync as readdirSync9, readFileSync as readFileSync13 } from "node:fs";
+import { existsSync as existsSync16, readdirSync as readdirSync9, readFileSync as readFileSync13 } from "node:fs";
 import { link as link2, mkdir as mkdir4, open as open3, readFile as readFile5, unlink as unlink4 } from "node:fs/promises";
-import { basename as basename9, dirname as dirname16, join as join18 } from "node:path";
+import { basename as basename9, dirname as dirname17, join as join18 } from "node:path";
 function workspaceHash(cwd) {
   return createHash7("sha256").update(cwd).digest("hex");
 }
@@ -8083,7 +8226,7 @@ function recoveryOwnerBootstrapCandidatePath(cwd, teamName, expectedEpoch, nonce
   return absPath(cwd, TeamPaths.recoveryOwnerBootstrapCandidate(teamName, expectedEpoch, nonce));
 }
 async function syncParentDirectory(path4) {
-  const directory = await open3(dirname16(path4), "r");
+  const directory = await open3(dirname17(path4), "r");
   try {
     await directory.sync();
   } finally {
@@ -8119,7 +8262,7 @@ async function publishRecoveryOwnerBootstrapCandidate(input, recoveryId, expecte
     payload_hash: createHash7("sha256").update(canonicalBootstrapCandidate(unsigned)).digest("hex")
   };
   const path4 = recoveryOwnerBootstrapCandidatePath(input.cwd, input.teamName, expectedEpoch, nonce);
-  await mkdir4(dirname16(path4), { recursive: true, mode: 448 });
+  await mkdir4(dirname17(path4), { recursive: true, mode: 448 });
   const temporary = `${path4}.${process.pid}.${randomUUID9()}.candidate`;
   const handle = await open3(temporary, "wx", 384);
   try {
@@ -8147,9 +8290,9 @@ async function publishRecoveryOwnerBootstrapCandidate(input, recoveryId, expecte
   }
 }
 function hasLiveOrUnknownBootstrapCandidate(input, recoveryId, expectedEpoch, predecessor) {
-  const candidateDirectory = dirname16(recoveryOwnerBootstrapCandidatePath(input.cwd, input.teamName, expectedEpoch, "candidate"));
-  const legacyCandidate = join18(dirname16(candidateDirectory), `${expectedEpoch}.json`);
-  if (existsSync15(legacyCandidate)) return true;
+  const candidateDirectory = dirname17(recoveryOwnerBootstrapCandidatePath(input.cwd, input.teamName, expectedEpoch, "candidate"));
+  const legacyCandidate = join18(dirname17(candidateDirectory), `${expectedEpoch}.json`);
+  if (existsSync16(legacyCandidate)) return true;
   let entries;
   try {
     entries = readdirSync9(candidateDirectory);
@@ -8238,7 +8381,7 @@ async function publishIntent(input, recoveryId) {
     instance_id: intentPayload.instanceId,
     created_at: (/* @__PURE__ */ new Date()).toISOString()
   };
-  await mkdir4(dirname16(path4), { recursive: true, mode: 448 });
+  await mkdir4(dirname17(path4), { recursive: true, mode: 448 });
   const candidate = `${path4}.candidate.${process.pid}.${randomUUID9()}`;
   const candidateHandle = await open3(candidate, "wx", 384);
   try {
@@ -8272,7 +8415,7 @@ function timeoutResult(input, recoveryId) {
 }
 async function teamRecoveryState(cwd, teamName) {
   const configPath = absPath(cwd, TeamPaths.config(teamName));
-  if (!existsSync15(configPath)) return "team_not_found";
+  if (!existsSync16(configPath)) return "team_not_found";
   try {
     const revisioned = await readRevisionedTeamConfig(teamName, cwd);
     if (revisioned) return "v2";
@@ -8444,7 +8587,7 @@ async function bootstrapPersistentOwner(input, priorEpoch) {
       return true;
     }
     if (owner && (owner.epoch > expectedEpoch || owner.epoch === expectedEpoch && owner.pid !== childPid)) return false;
-    await new Promise((resolve14) => setTimeout(resolve14, 25));
+    await new Promise((resolve15) => setTimeout(resolve15, 25));
   }
   return false;
 }
@@ -8607,7 +8750,7 @@ function createRecoveryOwnerClient(dispatch, timing = {}) {
           teamName: normalized.teamName,
           workerName: normalized.workerName
         })) return outcome.result;
-        await new Promise((resolve14) => setTimeout(resolve14, timing.pollIntervalMs ?? 250));
+        await new Promise((resolve15) => setTimeout(resolve15, timing.pollIntervalMs ?? 250));
       }
       return timeoutResult(normalized, canonical.recovery_id);
     }
@@ -8648,6 +8791,73 @@ var init_runtime_owner_client = __esm({
   }
 });
 
+// src/team/pane-tree-read.ts
+async function capturePaneProcessTreeOfWorkerPane(ownership, ops) {
+  if (process.env.OMC_TEAM_KILL_PANE_TREE !== "1" || !ownership?.tmuxServerIdentity || !ownership.paneId.startsWith("%") || ownership.paneId === ownership.leaderPaneId || ownership.reservedPaneIds.includes(ownership.paneId))
+    return null;
+  const identity = ownership.tmuxServerIdentity;
+  const isOwned = async () => {
+    try {
+      const membership = await ops.verifyTeamTargetOwnership({
+        provider: ownership.provider,
+        providerTarget: ownership.providerTarget,
+        recipient: "worker",
+        recipientRole: "worker",
+        paneId: ownership.paneId,
+        ...ownership.provider === "tmux" ? { tmuxServerIdentity: identity } : {}
+      });
+      return membership.kind === "owned";
+    } catch {
+      return false;
+    }
+  };
+  if (!await isOwned()) return null;
+  const tree = await ops.capturePaneProcessTree(identity, ownership.paneId);
+  return tree && await isOwned() ? tree : null;
+}
+function serializePaneTree(tree) {
+  return { panePid: tree.panePid, pids: [...tree.pids], startIdentities: [...tree.startIdentities] };
+}
+function revivePaneTree(value) {
+  if (!value || typeof value !== "object") return null;
+  const { panePid, pids, startIdentities } = value;
+  const isPid = (n) => Number.isSafeInteger(n) && n > 1;
+  if (!isPid(panePid) || !Array.isArray(pids) || !pids.every(isPid) || !Array.isArray(startIdentities)) return null;
+  const identities = /* @__PURE__ */ new Map();
+  for (const entry of startIdentities) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !isPid(entry[0]) || !(entry[1] === null || typeof entry[1] === "string")) return null;
+    identities.set(entry[0], entry[1]);
+  }
+  return { panePid, pids: [...pids], startIdentities: identities };
+}
+function revivePaneTrees(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(revivePaneTree).filter((tree) => tree !== null);
+}
+function uniquePaneTrees(list) {
+  const seen = /* @__PURE__ */ new Set();
+  return list.filter((tree) => {
+    if (!tree) return false;
+    const key = JSON.stringify(serializePaneTree(tree));
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+async function readFencedPaneTree(ownership, ops, persisted, earlier = []) {
+  const kept = process.env.OMC_TEAM_KILL_PANE_TREE === "1" ? revivePaneTrees(persisted) : [];
+  const fresh = await capturePaneProcessTreeOfWorkerPane(ownership, ops);
+  const all = uniquePaneTrees([...kept, ...earlier, fresh]);
+  const signalledByCaller = new Set(uniquePaneTrees(earlier).map((tree) => JSON.stringify(serializePaneTree(tree))));
+  const toSignal = kept.filter((tree) => !signalledByCaller.has(JSON.stringify(serializePaneTree(tree))));
+  return { trees: uniquePaneTrees([...toSignal, fresh]), record: all.length > uniquePaneTrees(kept).length ? all.map(serializePaneTree) : void 0 };
+}
+var init_pane_tree_read = __esm({
+  "src/team/pane-tree-read.ts"() {
+    "use strict";
+  }
+});
+
 // src/team/tmux-session.ts
 var tmux_session_exports = {};
 __export(tmux_session_exports, {
@@ -8661,6 +8871,7 @@ __export(tmux_session_exports, {
   buildWorkerLaunchSpec: () => buildWorkerLaunchSpec,
   buildWorkerStartCommand: () => buildWorkerStartCommand,
   captureOwnedTeamPane: () => captureOwnedTeamPane,
+  capturePaneProcessTree: () => capturePaneProcessTree,
   captureTeamPane: () => captureTeamPane,
   captureTmuxServerIdentity: () => captureTmuxServerIdentity,
   createTeamSession: () => createTeamSession,
@@ -8682,6 +8893,7 @@ __export(tmux_session_exports, {
   killOwnedWorkerPane: () => killOwnedWorkerPane,
   killTeamPane: () => killTeamPane,
   killTeamSession: () => killTeamSession,
+  killWorkerPaneProcessTree: () => killWorkerPaneProcessTree,
   listActiveSessions: () => listActiveSessions,
   normalizeDetachedSessionTarget: () => normalizeDetachedSessionTarget,
   observeTeamSessionTargetPresence: () => observeTeamSessionTargetPresence,
@@ -8717,6 +8929,7 @@ __export(tmux_session_exports, {
   splitTeamWorkerPaneWithEvidence: () => splitTeamWorkerPaneWithEvidence,
   startupProviderExited: () => startupProviderExited,
   strictIdentityUnavailableError: () => strictIdentityUnavailableError,
+  terminatePaneProcessTree: () => terminatePaneProcessTree,
   tmuxServerGuardCondition: () => tmuxServerGuardCondition,
   tmuxServerGuardConditionPosix: () => tmuxServerGuardConditionPosix,
   tmuxServerGuardConditionPowerShell: () => tmuxServerGuardConditionPowerShell,
@@ -8728,17 +8941,17 @@ __export(tmux_session_exports, {
   workerPaneBelongsToProviderTarget: () => workerPaneBelongsToProviderTarget,
   workerPaneShellCommand: () => workerPaneShellCommand
 });
-import { existsSync as existsSync16, mkdtempSync, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync17, mkdtempSync, rmSync as rmSync2, statSync as statSync4, writeFileSync as writeFileSync6 } from "fs";
 import { createHash as createHash8, randomUUID as randomUUID10 } from "crypto";
 import { execFile as execFile4 } from "child_process";
 import { promisify as promisify4 } from "util";
-import { join as join19, basename as basename10, dirname as dirname17, isAbsolute as isAbsolute8, win32 } from "path";
+import { join as join19, basename as basename10, dirname as dirname18, isAbsolute as isAbsolute9, win32 } from "path";
 import { tmpdir as tmpdir3 } from "os";
 function tmuxArgsForIdentity(identity, args) {
   return ["-S", identity.socket_path, ...args];
 }
 function buildDetachedTmuxServerKeepaliveArgs(socketPath) {
-  if (!isAbsolute8(socketPath) && !win32.isAbsolute(socketPath)) {
+  if (!isAbsolute9(socketPath) && !win32.isAbsolute(socketPath)) {
     throw new Error("tmux_private_socket_path_not_absolute");
   }
   return [
@@ -8783,17 +8996,17 @@ function resolveTmuxServerGuardRuntime() {
   } catch {
     throw new Error("tmux_server_guard_runtime_path_unavailable");
   }
-  if (!isAbsolute8(runtimePath) && !win32.isAbsolute(runtimePath) || !isRegularFile(runtimePath)) {
+  if (!isAbsolute9(runtimePath) && !win32.isAbsolute(runtimePath) || !isRegularFile(runtimePath)) {
     throw new Error("tmux_server_guard_runtime_path_unavailable");
   }
   const nodePath = process.execPath;
-  if (!isAbsolute8(nodePath) && !win32.isAbsolute(nodePath) || !isRegularFile(nodePath)) {
+  if (!isAbsolute9(nodePath) && !win32.isAbsolute(nodePath) || !isRegularFile(nodePath)) {
     throw new Error("tmux_server_guard_node_path_unavailable");
   }
   return { nodePath, runtimePath };
 }
 function isRegularFile(path4) {
-  if (!existsSync16(path4)) return false;
+  if (!existsSync17(path4)) return false;
   try {
     return statSync4(path4).isFile();
   } catch {
@@ -9756,14 +9969,14 @@ function resolveShellFromPath(candidatePath) {
   for (const dir of pathEntries(process.env.PATH)) {
     for (const name of pathCandidateNames(candidatePath)) {
       const full = join19(dir, name);
-      if (existsSync16(full)) return full;
+      if (existsSync17(full)) return full;
     }
   }
   return null;
 }
 function resolveShellFromCandidates(paths, rcFile) {
   for (const p of paths) {
-    if (existsSync16(p)) return { shell: p, rcFile };
+    if (existsSync17(p)) return { shell: p, rcFile };
     const resolvedFromPath = resolveShellFromPath(p);
     if (resolvedFromPath) return { shell: resolvedFromPath, rcFile };
   }
@@ -9776,7 +9989,7 @@ function resolveSupportedShellAffinity(shellPath2) {
     ""
   );
   if (name !== "zsh" && name !== "bash") return null;
-  if (!existsSync16(shellPath2)) return null;
+  if (!existsSync17(shellPath2)) return null;
   const home = process.env.HOME ?? "";
   const rcFile = home ? `${home}/.${name}rc` : null;
   return { shell: shellPath2, rcFile };
@@ -9985,7 +10198,7 @@ function writePaneEnvFile(values) {
 }
 function discardPaneEnvFile(envFile) {
   if (!envFile) return;
-  rmSync2(dirname17(envFile), { recursive: true, force: true });
+  rmSync2(dirname18(envFile), { recursive: true, force: true });
 }
 function workerPaneShellCommand() {
   if (process.platform === "win32" && !isUnixLikeOnWindows2()) {
@@ -10076,7 +10289,7 @@ function assertSafeEnvKey(key) {
   }
 }
 function isAbsoluteLaunchBinaryPath(value) {
-  return isAbsolute8(value) || win32.isAbsolute(value);
+  return isAbsolute9(value) || win32.isAbsolute(value);
 }
 function assertSafeLaunchBinary(launchBinary) {
   if (launchBinary.trim().length === 0) {
@@ -11318,7 +11531,7 @@ async function spawnWorkerInPane(sessionName2, paneId, config) {
         "launch_failed"
       ).catch(() => void 0);
     }
-    if (config.launchAttempt && (!materializedTransport || existsSync16(materializedTransport.bootstrapDescriptorPath))) {
+    if (config.launchAttempt && (!materializedTransport || existsSync17(materializedTransport.bootstrapDescriptorPath))) {
       const cleaned = await cleanupWorkerLaunchTransport(
         config.launchAttempt,
         "launch_failed"
@@ -11377,16 +11590,27 @@ async function spawnOwnedWorkerInPane(sessionName2, ownership, config) {
     });
     return { ownership, attempt, provider: config.provider };
   } catch (error) {
+    let fencedTrees = [];
     const cleaned = await retireAndCleanupCurrentWorkerLaunchAttempt(
       attempt,
       "launch_failed",
       async () => {
         try {
+          for (const tree of fencedTrees) await terminatePaneProcessTree(tree);
           await killOwnedWorkerPane(ownership);
           return await getOwnedWorkerLiveness(ownership) === "dead";
         } catch {
           return false;
         }
+      },
+      async (persisted) => {
+        const read = await readFencedPaneTree(
+          ownership,
+          { verifyTeamTargetOwnership, capturePaneProcessTree },
+          persisted
+        );
+        fencedTrees = read.trees;
+        return read.record;
       }
     ).catch(() => false);
     if (!cleaned)
@@ -11525,6 +11749,150 @@ async function killTeamPane(paneId) {
   }
   throw new Error("tmux_server_identity_required");
 }
+async function capturePaneProcessTree(identity, paneId, dependencies = {}) {
+  if (process.env.OMC_TEAM_KILL_PANE_TREE !== "1") return null;
+  try {
+    const readPaneRoot = async () => {
+      const result = await runGuardedNativeTmuxCommand(
+        identity,
+        tmuxCommandString(
+          ["display-message", "-p", "-t", paneId, "#{pane_pid} #{pane_dead}"],
+          ["#{pane_pid} #{pane_dead}"]
+        )
+      );
+      if (result.outcome !== "executed") return null;
+      for (const line of result.stdout.split(/\r?\n/)) {
+        const match = line.trim().match(/^([1-9]\d*) ([01])$/);
+        if (match) return match[2] === "0" ? Number(match[1]) : null;
+      }
+      return null;
+    };
+    const panePid = await readPaneRoot();
+    if (panePid === null || panePid <= 1 || panePid === process.pid) {
+      return null;
+    }
+    const readRecords = dependencies.readProcessRecords ?? readProcessRecords;
+    const readIdentity = dependencies.processIdentity ?? currentStrictProcessStartIdentity;
+    const identityOf2 = (pid) => {
+      try {
+        return readIdentity(pid);
+      } catch {
+        return null;
+      }
+    };
+    const rootIdentity = identityOf2(panePid);
+    if (rootIdentity === null) return null;
+    const records = await readRecords();
+    const byParent = /* @__PURE__ */ new Map();
+    for (const [pid, record] of records) {
+      const children = byParent.get(record.ppid) ?? [];
+      children.push(pid);
+      byParent.set(record.ppid, children);
+    }
+    const pids = [];
+    const seen = /* @__PURE__ */ new Set([panePid]);
+    const queue = [...byParent.get(panePid) ?? []];
+    for (const pid of queue) seen.add(pid);
+    while (queue.length > 0) {
+      const pid = queue.shift();
+      pids.push(pid);
+      for (const child of byParent.get(pid) ?? []) {
+        if (!seen.has(child)) {
+          seen.add(child);
+          queue.push(child);
+        }
+      }
+    }
+    if (pids.length === 0) return null;
+    const startIdentities = /* @__PURE__ */ new Map();
+    for (const pid of pids) startIdentities.set(pid, identityOf2(pid));
+    const again = await readRecords();
+    const keptSet = /* @__PURE__ */ new Set([panePid]);
+    const kept = [];
+    for (const pid of pids) {
+      const parent = records.get(pid)?.ppid;
+      if (parent !== void 0 && again.get(pid)?.ppid === parent && keptSet.has(parent)) {
+        keptSet.add(pid);
+        kept.push(pid);
+      }
+    }
+    if (kept.length === 0) return null;
+    if (await readPaneRoot() !== panePid) return null;
+    if (identityOf2(panePid) !== rootIdentity) return null;
+    return { panePid, pids: kept, startIdentities };
+  } catch {
+    return null;
+  }
+}
+async function terminatePaneProcessTree(tree, dependencies = {}) {
+  if (!tree) return;
+  try {
+    const readIdentity = dependencies.processIdentity ?? currentStrictProcessStartIdentity;
+    const killProcess = dependencies.killProcess ?? ((pid, signal) => process.kill(pid, signal));
+    const sleep4 = dependencies.sleep ?? ((ms) => new Promise((resolve15) => setTimeout(resolve15, ms)));
+    const ownPid = process.pid;
+    const sameIncarnation = (pid) => {
+      const recorded = tree.startIdentities.get(pid);
+      if (!recorded) return false;
+      try {
+        return readIdentity(pid) === recorded;
+      } catch {
+        return false;
+      }
+    };
+    const signalled = [];
+    for (const pid of [...tree.pids].reverse()) {
+      if (pid > 1 && pid !== ownPid && pid !== tree.panePid && sameIncarnation(pid)) {
+        try {
+          killProcess(pid, "SIGTERM");
+          signalled.push(pid);
+        } catch {
+        }
+      }
+    }
+    if (signalled.length === 0) return;
+    await sleep4(2e3);
+    const isAlive = (pid) => {
+      try {
+        killProcess(pid, 0);
+        return true;
+      } catch (error) {
+        return error?.code === "EPERM";
+      }
+    };
+    for (const pid of signalled) {
+      if (isAlive(pid) && sameIncarnation(pid)) {
+        try {
+          killProcess(pid, "SIGKILL");
+        } catch {
+        }
+      }
+    }
+  } catch {
+  }
+}
+async function killWorkerPaneProcessTree(identity, paneId, dependencies = {}) {
+  await terminatePaneProcessTree(
+    await capturePaneProcessTree(identity, paneId, dependencies),
+    dependencies
+  );
+}
+function readProcessRecords() {
+  return execFileAsync3("ps", ["-eo", "pid=,ppid="], { timeout: 2e3 }).then(
+    (result) => {
+      const records = /* @__PURE__ */ new Map();
+      for (const line of result.stdout.split(/\r?\n/)) {
+        const match = line.trim().match(/^(\d+)\s+(\d+)\s*$/);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        const ppid = Number(match[2]);
+        if (pid > 0) records.set(pid, { ppid });
+      }
+      return records;
+    },
+    () => /* @__PURE__ */ new Map()
+  );
+}
 async function killOwnedWorkerPane(ownership) {
   if (ownership.paneId === ownership.leaderPaneId) {
     throw new Error("owned_pane_leader_excluded");
@@ -11544,14 +11912,15 @@ async function killOwnedWorkerPane(ownership) {
       throw new Error("owned_pane_tmux_server_identity_unknown");
     }
   }
-  const membership = await verifyTeamTargetOwnership({
+  const membershipTarget = {
     provider: ownership.provider,
     providerTarget: ownership.providerTarget,
     recipient: "worker",
     recipientRole: "worker",
     paneId: ownership.paneId,
     ...ownership.provider === "tmux" ? { tmuxServerIdentity: ownership.tmuxServerIdentity } : {}
-  });
+  };
+  const membership = await verifyTeamTargetOwnership(membershipTarget);
   if (membership.kind !== "owned")
     throw new Error("owned_pane_membership_unverified");
   if (ownership.provider === "herdr") {
@@ -11562,6 +11931,13 @@ async function killOwnedWorkerPane(ownership) {
     await cmuxCloseSurface(ownership.paneId);
     return;
   }
+  const tree = await capturePaneProcessTree(
+    ownership.tmuxServerIdentity,
+    ownership.paneId
+  );
+  if (tree && (await verifyTeamTargetOwnership(membershipTarget)).kind !== "owned")
+    throw new Error("owned_pane_membership_unverified");
+  await terminatePaneProcessTree(tree);
   const result = await runGuardedNativeTmuxCommand(
     ownership.tmuxServerIdentity,
     tmuxCommandString(["kill-pane", "-t", ownership.paneId])
@@ -12543,6 +12919,7 @@ var init_tmux_session = __esm({
     init_pane_readiness();
     init_worker_launch_ack();
     init_runtime_owner_client();
+    init_pane_tree_read();
     sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
     execFileAsync3 = promisify4(execFile4);
     TMUX_SESSION_PREFIX = "omc-team";
@@ -12605,8 +12982,8 @@ var init_tmux_session = __esm({
 });
 
 // src/team/git-worktree.ts
-import { existsSync as existsSync17, realpathSync as realpathSync6, readFileSync as readFileSync14, readdirSync as readdirSync10, rmSync as rmSync3, unlinkSync as unlinkSync9, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join20, resolve as resolve9 } from "node:path";
+import { existsSync as existsSync18, realpathSync as realpathSync6, readFileSync as readFileSync14, readdirSync as readdirSync10, rmSync as rmSync3, unlinkSync as unlinkSync9, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join20, resolve as resolve10 } from "node:path";
 import { execFileSync as execFileSync5 } from "node:child_process";
 function isWorktreeMetadataPublicationFailure(error) {
   if (!(error instanceof Error)) return false;
@@ -12667,7 +13044,7 @@ function canonicalPathForComparison(path4) {
     const canonical = process.platform === "win32" ? realpathSync6.native(path4) : realpathSync6(path4);
     return process.platform === "win32" ? canonical.toLowerCase() : canonical;
   } catch {
-    const canonical = resolve9(path4);
+    const canonical = resolve10(path4);
     return process.platform === "win32" ? canonical.toLowerCase() : canonical;
   }
 }
@@ -12762,7 +13139,7 @@ function commitExists(repoRoot, sha) {
 }
 function hasCommitsOnlyOnWorkerRefs(repoRoot, wtPath, ownBranch, baseCommit) {
   const tips = ownBranch ? [git(repoRoot, ["for-each-ref", "--format=%(objectname)", `refs/heads/${ownBranch}`])] : [];
-  if (existsSync17(wtPath) && isRegisteredWorktreePath(repoRoot, wtPath)) tips.push(git(repoRoot, ["rev-parse", "HEAD"], wtPath));
+  if (existsSync18(wtPath) && isRegisteredWorktreePath(repoRoot, wtPath)) tips.push(git(repoRoot, ["rev-parse", "HEAD"], wtPath));
   const commits = tips.filter(Boolean);
   if (commits.length === 0) return false;
   const excludedBase = baseCommit && commitExists(repoRoot, baseCommit) ? [baseCommit] : [];
@@ -12819,7 +13196,7 @@ function getRootAgentsBackupPath(repoRoot, teamName, workerName) {
 }
 function readRootAgentsBackup(repoRoot, teamName, workerName) {
   const backupPath = getRootAgentsBackupPath(repoRoot, teamName, workerName);
-  if (!existsSync17(backupPath)) return null;
+  if (!existsSync18(backupPath)) return null;
   try {
     return JSON.parse(readFileSync14(backupPath, "utf-8"));
   } catch (err) {
@@ -12841,7 +13218,7 @@ function installWorktreeRootAgents(teamName, workerName, repoRoot, worktreePath,
   validateResolvedPath(backupPath, omcRoot);
   ensureDirWithMode(getWorkerStateDir(repoRoot, teamName, workerName));
   const previous = readRootAgentsBackup(repoRoot, teamName, workerName);
-  const currentContent = existsSync17(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
+  const currentContent = existsSync18(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
   if (previous && currentContent !== void 0 && currentContent !== previous.installedContent) {
     const error = new Error(`agents_dirty: preserving modified worktree root AGENTS.md at ${agentsPath}`);
     error.code = "agents_dirty";
@@ -12866,7 +13243,7 @@ function restoreWorktreeRootAgents(teamName, workerName, repoRoot, worktreePath)
   if (!backup) return { restored: false, reason: "no_backup" };
   const resolvedWorktreePath = worktreePath ?? backup.worktreePath;
   validateResolvedPath(resolvedWorktreePath, omcRoot);
-  if (!existsSync17(resolvedWorktreePath)) {
+  if (!existsSync18(resolvedWorktreePath)) {
     try {
       unlinkSync9(backupPath);
     } catch {
@@ -12875,14 +13252,14 @@ function restoreWorktreeRootAgents(teamName, workerName, repoRoot, worktreePath)
   }
   const agentsPath = join20(resolvedWorktreePath, "AGENTS.md");
   validateResolvedPath(agentsPath, resolvedWorktreePath);
-  const currentContent = existsSync17(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
+  const currentContent = existsSync18(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
   const isPartialInstallOriginal = backup.hadOriginal && currentContent === (backup.originalContent ?? "");
   if (currentContent !== void 0 && currentContent !== backup.installedContent && !isPartialInstallOriginal) {
     return { restored: false, reason: "agents_dirty" };
   }
   if (backup.hadOriginal) {
     writeFileSync7(agentsPath, backup.originalContent ?? "", "utf-8");
-  } else if (existsSync17(agentsPath)) {
+  } else if (existsSync18(agentsPath)) {
     unlinkSync9(agentsPath);
   }
   try {
@@ -12896,7 +13273,7 @@ function readMetadataResult(repoRoot, teamName) {
   const byWorker = /* @__PURE__ */ new Map();
   const issues = [];
   for (const metaPath of paths) {
-    if (!existsSync17(metaPath)) continue;
+    if (!existsSync18(metaPath)) continue;
     try {
       const entries = JSON.parse(readFileSync14(metaPath, "utf-8"));
       for (const entry of entries) byWorker.set(entry.workerName, entry);
@@ -12914,12 +13291,12 @@ function readMetadata(repoRoot, teamName) {
 }
 function listRootAgentsBackupIssues(repoRoot, teamName, entries) {
   const workersDir = join20(absPath(repoRoot, ".omc"), "state", "team", sanitizeName(teamName), "workers");
-  if (!existsSync17(workersDir)) return [];
+  if (!existsSync18(workersDir)) return [];
   const knownWorkers = new Set(entries.map((entry) => sanitizeName(entry.workerName)));
   const issues = [];
   for (const workerName of readdirSync10(workersDir)) {
     const backupPath = join20(workersDir, workerName, "worktree-root-agents.json");
-    if (!existsSync17(backupPath)) continue;
+    if (!existsSync18(backupPath)) continue;
     try {
       JSON.parse(readFileSync14(backupPath, "utf-8"));
     } catch (error) {
@@ -12978,7 +13355,7 @@ function rollbackCreatedWorktreeAfterMetadataFailure(repoRoot, teamName, workerN
   } catch (error) {
     throw new Error(`worktree_creation_cleanup_remove_failed:${exactWorktreePath}`, { cause: error });
   }
-  if (existsSync17(exactWorktreePath) || isRegisteredWorktreePath(repoRoot, exactWorktreePath)) {
+  if (existsSync18(exactWorktreePath) || isRegisteredWorktreePath(repoRoot, exactWorktreePath)) {
     throw new Error(`worktree_creation_cleanup_unverified:${exactWorktreePath}`);
   }
   if (mode === "named") {
@@ -13036,7 +13413,7 @@ function ensureWorkerWorktreeScoped(teamName, workerName, repoRoot, options) {
     execFileSync5("git", ["worktree", "prune"], { cwd: repoRoot, stdio: "pipe", windowsHide: true });
   } catch {
   }
-  if (existsSync17(wtPath)) {
+  if (existsSync18(wtPath)) {
     assertCompatibleExistingWorktree(repoRoot, wtPath, branch, mode);
     const info2 = {
       path: wtPath,
@@ -13124,12 +13501,12 @@ function checkWorkerWorktreeRemovalSafety(teamName, workerName, repoRoot, worktr
     mainRepoRoots: [repoRoot],
     requireExisting: false
   });
-  if (!existsSync17(wtPath)) return;
+  if (!existsSync18(wtPath)) return;
   let ignoreRootAgents = false;
   if (backup) {
     const agentsPath = join20(wtPath, "AGENTS.md");
     validateResolvedPath(agentsPath, wtPath);
-    const currentContent = existsSync17(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
+    const currentContent = existsSync18(agentsPath) ? readFileSync14(agentsPath, "utf-8") : void 0;
     const isPartialInstallOriginal = backup.hadOriginal && currentContent === (backup.originalContent ?? "");
     if (currentContent !== void 0 && currentContent !== backup.installedContent && !isPartialInstallOriginal) {
       const error = new Error(`agents_dirty: preserving modified worktree root AGENTS.md at ${agentsPath}`);
@@ -13219,7 +13596,7 @@ function removeWorkerWorktreeScoped(teamName, workerName, repoRoot, authority) {
         error.code = "worktree_ownership_mismatch";
         throw error;
       }
-      if (!receipt.created && existsSync17(wtPath) && !registeredBranch) {
+      if (!receipt.created && existsSync18(wtPath) && !registeredBranch) {
         const error = new Error(`worktree_ownership_mismatch: borrowed worktree is no longer registered at ${wtPath}`);
         error.code = "worktree_ownership_mismatch";
         throw error;
@@ -13248,7 +13625,7 @@ function removeWorkerWorktreeScoped(teamName, workerName, repoRoot, authority) {
     if (receipt.mode === "named") {
       removeOwnedLocalBranch(repoRoot, receipt.branch);
     }
-    if (existsSync17(wtPath) && !isRegisteredWorktreePath(repoRoot, wtPath)) {
+    if (existsSync18(wtPath) && !isRegisteredWorktreePath(repoRoot, wtPath)) {
       validateWorktreeRemovalTarget({
         candidatePath: wtPath,
         expectedRoots: [getTeamWorktreesRoot(repoRoot, teamName)],
@@ -13426,13 +13803,13 @@ var init_worker_canonicalization = __esm({
 });
 
 // src/team/monitor.ts
-import { existsSync as existsSync18 } from "fs";
-import { readFile as readFile6, mkdir as mkdir5, rm as rm4, writeFile as writeFile4, rename as rename4 } from "fs/promises";
+import { existsSync as existsSync19 } from "fs";
+import { readFile as readFile6, mkdir as mkdir5, rm as rm4, writeFile as writeFile4, rename as rename5 } from "fs/promises";
 import { randomUUID as randomUUID11 } from "node:crypto";
-import { dirname as dirname18 } from "path";
+import { dirname as dirname19 } from "path";
 async function readJsonSafe(filePath) {
   try {
-    if (!existsSync18(filePath)) return null;
+    if (!existsSync19(filePath)) return null;
     const raw = await readFile6(filePath, "utf-8");
     return JSON.parse(raw);
   } catch {
@@ -13447,11 +13824,11 @@ async function readJsonFileState(filePath) {
   }
 }
 async function writeAtomic(filePath, data) {
-  await mkdir5(dirname18(filePath), { recursive: true });
+  await mkdir5(dirname19(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID11()}.tmp`;
   try {
     await writeFile4(tmpPath, data, "utf-8");
-    await rename4(tmpPath, filePath);
+    await rename5(tmpPath, filePath);
   } finally {
     await rm4(tmpPath, { force: true }).catch(() => void 0);
   }
@@ -14264,6 +14641,15 @@ function requiresDelegationComplianceEvidence(task) {
   const plan = task.delegation;
   return !!plan && (plan.mode === "auto" || plan.mode === "required" || plan.required_parallel_probe === true);
 }
+function extractEscalationLane(text) {
+  if (typeof text !== "string") return null;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    const match = /^\s*ESCALATE:\s*(.+)$/.exec(line);
+    return match && match[1].trim() ? { lane: match[1].trim(), source: "terminal_result", recorded_at: (/* @__PURE__ */ new Date()).toISOString() } : null;
+  }
+  return null;
+}
 function hasValidLease(claim) {
   if (!claim || typeof claim.owner !== "string" || claim.owner.trim() === "" || typeof claim.token !== "string" || claim.token.trim() === "" || typeof claim.leased_until !== "string" || claim.leased_until.trim() === "") {
     return false;
@@ -14289,6 +14675,7 @@ async function transitionTaskStatus(taskId, from, to, claimToken, terminalData, 
     if (to === "completed" && requiresDelegationComplianceEvidence(v) && !delegationCompliance) {
       return { ok: false, error: "missing_delegation_compliance_evidence" };
     }
+    const escalation = to === "completed" ? extractEscalationLane(terminalData?.result) : to === "failed" ? extractEscalationLane(terminalData?.error) : void 0;
     const updated = {
       ...v,
       status: to,
@@ -14296,6 +14683,7 @@ async function transitionTaskStatus(taskId, from, to, claimToken, terminalData, 
       result: to === "completed" ? normalizedResult : void 0,
       error: to === "failed" ? normalizedError : void 0,
       delegation_compliance: to === "completed" ? delegationCompliance ?? v.delegation_compliance : v.delegation_compliance,
+      ...escalation !== void 0 ? { escalation: escalation ?? void 0 } : {},
       claim: void 0,
       version: v.version + 1,
       ...terminalData && "metadata" in terminalData && terminalData.metadata ? { metadata: { ...v.metadata ?? {}, ...terminalData.metadata } } : {}
@@ -14586,9 +14974,9 @@ var init_tasks = __esm({
 
 // src/team/task-recovery-checkpoint.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync19 } from "node:fs";
-import { link as link3, mkdir as mkdir6, open as open4, readFile as readFile8, readdir as readdir3, rename as rename5, unlink as unlink5 } from "node:fs/promises";
-import { basename as basename11, dirname as dirname19 } from "node:path";
+import { existsSync as existsSync20 } from "node:fs";
+import { link as link3, mkdir as mkdir6, open as open4, readFile as readFile8, readdir as readdir3, rename as rename6, unlink as unlink5 } from "node:fs/promises";
+import { basename as basename11, dirname as dirname20 } from "node:path";
 function canonicalJson(value) {
   const seen = /* @__PURE__ */ new Set();
   const normalize3 = (current) => {
@@ -14630,7 +15018,7 @@ function latestPath(cwd, teamName, taskId, claimToken) {
 }
 async function syncDirectory(path4) {
   if (process.platform === "win32") return;
-  const directory = await open4(dirname19(path4), "r");
+  const directory = await open4(dirname20(path4), "r");
   try {
     await directory.sync();
   } finally {
@@ -14638,7 +15026,7 @@ async function syncDirectory(path4) {
   }
 }
 async function writeAtomic2(path4, content) {
-  await mkdir6(dirname19(path4), { recursive: true });
+  await mkdir6(dirname20(path4), { recursive: true });
   const temp = `${path4}.${process.pid}.${Date.now()}.tmp`;
   const handle = await open4(temp, "wx", 384);
   try {
@@ -14647,11 +15035,11 @@ async function writeAtomic2(path4, content) {
   } finally {
     await handle.close();
   }
-  await rename5(temp, path4);
+  await rename6(temp, path4);
   await syncDirectory(path4);
 }
 async function publishImmutableCheckpoint(path4, content) {
-  await mkdir6(dirname19(path4), { recursive: true });
+  await mkdir6(dirname20(path4), { recursive: true });
   const temp = `${path4}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const handle = await open4(temp, "wx", 384);
   try {
@@ -14770,7 +15158,7 @@ async function publishTaskRecoveryCheckpoint(input, cwd, access2) {
 async function selectTaskRecoveryCheckpoint(teamName, task, cwd) {
   if (!task.owner || !task.claim) return { ok: false, error: "stale" };
   const root = absPath(cwd, TeamPaths.checkpoints(teamName, task.id, taskRecoveryClaimTokenHash(task.claim.token)));
-  if (!existsSync19(root)) return { ok: false, error: "missing" };
+  if (!existsSync20(root)) return { ok: false, error: "missing" };
   let names;
   try {
     names = await readdir3(root);
@@ -14793,7 +15181,7 @@ async function selectTaskRecoveryCheckpoint(teamName, task, cwd) {
 }
 async function readTaskRecoveryCheckpoint(path4) {
   const checkpoint = await readCheckpoint(path4);
-  return checkpoint ? { ok: true, checkpoint, path: path4 } : { ok: false, error: existsSync19(path4) ? "malformed" : "missing" };
+  return checkpoint ? { ok: true, checkpoint, path: path4 } : { ok: false, error: existsSync20(path4) ? "malformed" : "missing" };
 }
 var MAX_TASK_RECOVERY_CHECKPOINT_BYTES;
 var init_task_recovery_checkpoint = __esm({
@@ -14845,9 +15233,9 @@ __export(team_ops_exports, {
   writeAtomic: () => writeAtomic3
 });
 import { createHash as createHash10, randomUUID as randomUUID13 } from "node:crypto";
-import { existsSync as existsSync20 } from "node:fs";
+import { existsSync as existsSync21 } from "node:fs";
 import { appendFile, lstat as lstat5, mkdir as mkdir7, readFile as readFile9, rm as rm5, writeFile as writeFile5 } from "node:fs/promises";
-import { dirname as dirname20, join as join22 } from "node:path";
+import { dirname as dirname21, join as join22 } from "node:path";
 function teamDir(teamName, cwd) {
   return absPath(cwd, TeamPaths.root(teamName));
 }
@@ -14872,18 +15260,18 @@ function taskFileCandidates(teamName, taskId, cwd) {
 }
 async function writeAtomic3(path4, data) {
   const tmp = `${path4}.${process.pid}.${randomUUID13()}.tmp`;
-  await mkdir7(dirname20(path4), { recursive: true });
+  await mkdir7(dirname21(path4), { recursive: true });
   try {
     await writeFile5(tmp, data, "utf8");
-    const { rename: rename7 } = await import("node:fs/promises");
-    await rename7(tmp, path4);
+    const { rename: rename8 } = await import("node:fs/promises");
+    await rename8(tmp, path4);
   } finally {
     await rm5(tmp, { force: true }).catch(() => void 0);
   }
 }
 async function readJsonSafe2(path4) {
   try {
-    if (!existsSync20(path4)) return null;
+    if (!existsSync21(path4)) return null;
     const raw = await readFile9(path4, "utf8");
     return JSON.parse(raw);
   } catch {
@@ -14994,7 +15382,7 @@ async function withMailboxLock(teamName, workerName, cwd, fn) {
   while (Date.now() < deadline) {
     const result = await withLock(lockDir, fn);
     if (result.ok) return result.value;
-    await new Promise((resolve14) => setTimeout(resolve14, delayMs));
+    await new Promise((resolve15) => setTimeout(resolve15, delayMs));
     delayMs = Math.min(delayMs * 2, 200);
   }
   throw new Error(`Failed to acquire mailbox lock for ${workerName} after ${timeoutMs}ms`);
@@ -15052,7 +15440,7 @@ async function teamReadConfig(teamName, cwd) {
     teamReadManifest(teamName, cwd),
     readJsonSafe2(configPath)
   ]);
-  if (!config && existsSync20(configPath)) throw new Error("invalid_persisted_state");
+  if (!config && existsSync21(configPath)) throw new Error("invalid_persisted_state");
   if (config && !isValidPersistedMaxWorkers(config.max_workers)) throw new Error("invalid_persisted_state");
   if (config && Array.isArray(config.agentTypes)) {
     const agentTypes = config.agentTypes;
@@ -15067,13 +15455,13 @@ async function teamReadConfig(teamName, cwd) {
   if (config && typeof config.state_revision === "number" && Number.isSafeInteger(config.state_revision)) {
     return canonicalizeTeamConfigWorkers(config);
   }
-  if (!manifest && existsSync20(manifestPath)) throw new Error("invalid_persisted_state");
+  if (!manifest && existsSync21(manifestPath)) throw new Error("invalid_persisted_state");
   return mergeTeamConfigSources(config, manifest);
 }
 async function teamReadManifest(teamName, cwd) {
   const manifestPath = absPath(cwd, TeamPaths.manifest(teamName));
   const manifest = await readJsonSafe2(manifestPath);
-  if (!manifest && existsSync20(manifestPath)) throw new Error("invalid_persisted_state");
+  if (!manifest && existsSync21(manifestPath)) throw new Error("invalid_persisted_state");
   return manifest ? normalizeTeamManifest(manifest) : null;
 }
 async function teamWriteWorkerIdentity(teamName, workerName, identity, cwd) {
@@ -15106,7 +15494,7 @@ function teamCreateTask(teamName, task, cwd) {
     };
     validateTaskDependencies(requestedDependencies, "invalid_task_dependencies");
     const preflightConfig = await teamReadConfig(teamName, cwd);
-    if (preflightConfig?.next_task_id !== void 0 && !existsSync20(canonicalTaskFilePath(teamName, String(preflightConfig.next_task_id), cwd))) {
+    if (preflightConfig?.next_task_id !== void 0 && !existsSync21(canonicalTaskFilePath(teamName, String(preflightConfig.next_task_id), cwd))) {
       validateTaskDependencies({
         ...requestedDependencies,
         id: String(preflightConfig.next_task_id)
@@ -15125,7 +15513,7 @@ function teamCreateTask(teamName, task, cwd) {
         }
         let idNumber = revisioned.config.next_task_id ?? 1;
         let createdTaskPath = canonicalTaskFilePath(teamName, String(idNumber), cwd);
-        while (existsSync20(createdTaskPath)) {
+        while (existsSync21(createdTaskPath)) {
           idNumber += 1;
           createdTaskPath = canonicalTaskFilePath(teamName, String(idNumber), cwd);
         }
@@ -15138,7 +15526,7 @@ function teamCreateTask(teamName, task, cwd) {
         const normalized = normalizeTaskRecord(created);
         const serializedTask = JSON.stringify(normalized, null, 2);
         const taskLock = await withTaskClaimLock(teamName, nextId, cwd, async () => {
-          await mkdir7(dirname20(createdTaskPath), { recursive: true });
+          await mkdir7(dirname21(createdTaskPath), { recursive: true });
           await writeAtomic3(createdTaskPath, serializedTask);
           const nextConfig = {
             ...revisioned.config,
@@ -15163,7 +15551,7 @@ function teamCreateTask(teamName, task, cwd) {
         return taskLock.value;
       });
       if (result.ok) return result.value;
-      await new Promise((resolve14) => setTimeout(resolve14, delayMs));
+      await new Promise((resolve15) => setTimeout(resolve15, delayMs));
       delayMs = Math.min(delayMs * 2, 200);
     }
     throw new Error(`Failed to acquire task creation lock for team ${teamName} after ${timeoutMs}ms`);
@@ -15231,7 +15619,7 @@ function teamUpdateTask(teamName, taskId, updates, cwd) {
         return normalized;
       });
       if (result.ok) return result.value;
-      await new Promise((resolve14) => setTimeout(resolve14, delayMs));
+      await new Promise((resolve15) => setTimeout(resolve15, delayMs));
       delayMs = Math.min(delayMs * 2, 200);
     }
     throw new Error(`Failed to acquire task update lock for task ${taskId} in team ${teamName} after ${timeoutMs}ms`);
@@ -15335,7 +15723,7 @@ function recoveryTransitionDeps(teamName, cwd, launchAttemptId) {
     ...launchAttemptId ? { launchAttemptId } : {},
     readRecoverySidecar: async (tn, recoveryId, tid, c) => {
       const path4 = absPath(c, TeamPaths.taskRecoverySidecar(tn, recoveryId, tid));
-      if (!existsSync20(path4)) return null;
+      if (!existsSync21(path4)) return null;
       try {
         return JSON.parse(await readFile9(path4, "utf8"));
       } catch {
@@ -15382,7 +15770,7 @@ function normalizeLegacyMailboxMessage(raw) {
 }
 async function readLegacyMailboxJsonl(teamName, workerName, cwd) {
   const legacyPath = absPath(cwd, TeamPaths.mailbox(teamName, workerName).replace(/\.json$/i, ".jsonl"));
-  if (!existsSync20(legacyPath)) return { worker: workerName, messages: [] };
+  if (!existsSync21(legacyPath)) return { worker: workerName, messages: [] };
   try {
     const raw = await readFile9(legacyPath, "utf8");
     const lines = raw.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -15553,7 +15941,7 @@ async function teamAppendEvent(teamName, event, cwd) {
     ...event
   };
   const p = absPath(cwd, TeamPaths.events(teamName));
-  await mkdir7(dirname20(p), { recursive: true });
+  await mkdir7(dirname21(p), { recursive: true });
   await appendFile(p, `${JSON.stringify(full)}
 `, "utf8");
   return full;
@@ -15754,9 +16142,9 @@ var init_team_ops = __esm({
 
 // src/team/dispatch-queue.ts
 import { randomUUID as randomUUID14 } from "crypto";
-import { existsSync as existsSync21 } from "fs";
+import { existsSync as existsSync22 } from "fs";
 import { mkdir as mkdir8, readFile as readFile10, rm as rm6, stat, writeFile as writeFile6 } from "fs/promises";
-import { dirname as dirname21, join as join23 } from "path";
+import { dirname as dirname22, join as join23 } from "path";
 function isTeamWideDispatchFailure(error) {
   return error instanceof DispatchLockTimeoutError || error instanceof DispatchStoreInvalidError;
 }
@@ -15795,7 +16183,7 @@ function resolveDispatchLockTimeoutMs(env = process.env) {
 }
 async function withDispatchLock(teamName, cwd, fn) {
   const root = absPath(cwd, TeamPaths.root(teamName));
-  if (!existsSync21(root)) throw new Error(`Team ${teamName} not found`);
+  if (!existsSync22(root)) throw new Error(`Team ${teamName} not found`);
   const timeoutMs = resolveDispatchLockTimeoutMs(process.env);
   const deadline = Date.now() + timeoutMs;
   const timedOut = () => new DispatchLockTimeoutError(teamName, timeoutMs);
@@ -15838,7 +16226,7 @@ async function withLegacyDispatchLockDir(lockDir, deadline, timedOut, fn) {
       continue;
     }
     if (Date.now() >= deadline) throw timedOut();
-    await new Promise((resolve14) => setTimeout(resolve14, pollMs));
+    await new Promise((resolve15) => setTimeout(resolve15, pollMs));
     pollMs = Math.min(pollMs * 2, LEGACY_LOCK_MAX_POLL_MS);
   }
   try {
@@ -15894,7 +16282,7 @@ async function readDispatchStoreForWrite(teamName, cwd) {
 }
 async function writeDispatchStore(teamName, entries, cwd) {
   const path4 = absPath(cwd, TeamPaths.dispatchRequests(teamName));
-  ensureDirWithMode(dirname21(path4));
+  ensureDirWithMode(dirname22(path4));
   atomicWriteJson(path4, entries.map((entry) => entry.kind === "request" ? entry.request : entry.raw));
 }
 function normalizeDispatchRequest(teamName, raw, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
@@ -16029,7 +16417,7 @@ async function readDispatchRequestStrict(teamName, requestId, cwd) {
   return read;
 }
 async function patchPendingDispatchReason(teamName, requestId, reason, cwd) {
-  if (!existsSync21(absPath(cwd, TeamPaths.root(teamName)))) return { kind: "missing" };
+  if (!existsSync22(absPath(cwd, TeamPaths.root(teamName)))) return { kind: "missing" };
   try {
     return await withDispatchLock(teamName, cwd, async () => {
       const { read, store } = await readStrictDispatchRequestWithIndex(teamName, requestId, cwd);
@@ -16591,7 +16979,7 @@ var init_mailbox_notification_guard = __esm({
 });
 
 // src/team/mcp-dispatch-helpers.ts
-import { basename as basename12, dirname as dirname22, join as join24 } from "node:path";
+import { basename as basename12, dirname as dirname23, join as join24 } from "node:path";
 import { realpathSync as realpathSync7 } from "node:fs";
 function notifyExceptionReason(error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -16609,7 +16997,7 @@ function canonicalNotificationLockIdentity(lockPath) {
     return realpathSync7(lockPath);
   } catch {
     try {
-      return join24(realpathSync7(dirname22(lockPath)), basename12(lockPath));
+      return join24(realpathSync7(dirname23(lockPath)), basename12(lockPath));
     } catch {
       return lockPath;
     }
@@ -17320,12 +17708,12 @@ var init_frontmatter = __esm({
 
 // src/agents/utils.ts
 import { readFileSync as readFileSync15 } from "fs";
-import { join as join25, dirname as dirname23, basename as basename13, resolve as resolve10, relative as relative6, isAbsolute as isAbsolute9 } from "path";
-import { fileURLToPath as fileURLToPath2 } from "url";
+import { join as join25, dirname as dirname24, basename as basename13, resolve as resolve11, relative as relative6, isAbsolute as isAbsolute10 } from "path";
+import { fileURLToPath as fileURLToPath3 } from "url";
 function getPackageDir() {
   if (typeof __dirname !== "undefined" && __dirname) {
     const currentDirName = basename13(__dirname);
-    const parentDirName = basename13(dirname23(__dirname));
+    const parentDirName = basename13(dirname24(__dirname));
     if (currentDirName === "bridge") {
       return join25(__dirname, "..");
     }
@@ -17334,8 +17722,8 @@ function getPackageDir() {
     }
   }
   try {
-    const __filename = fileURLToPath2(import.meta.url);
-    const __dirname2 = dirname23(__filename);
+    const __filename2 = fileURLToPath3(import.meta.url);
+    const __dirname2 = dirname24(__filename2);
     const currentDirName = basename13(__dirname2);
     if (currentDirName === "bridge") {
       return join25(__dirname2, "..");
@@ -17362,10 +17750,10 @@ function loadAgentPrompt(agentName) {
   try {
     const agentsDir = join25(getPackageDir(), "agents");
     const agentPath = join25(agentsDir, `${agentName}.md`);
-    const resolvedPath = resolve10(agentPath);
-    const resolvedAgentsDir = resolve10(agentsDir);
+    const resolvedPath = resolve11(agentPath);
+    const resolvedAgentsDir = resolve11(agentsDir);
     const rel = relative6(resolvedAgentsDir, resolvedPath);
-    if (rel.startsWith("..") || isAbsolute9(rel)) {
+    if (rel.startsWith("..") || isAbsolute10(rel)) {
       throw new Error(`Invalid agent name: path traversal detected`);
     }
     const content = readFileSync15(agentPath, "utf-8");
@@ -17402,12 +17790,12 @@ var init_skininthegamebros_guidance = __esm({
 
 // src/agents/prompt-helpers.ts
 import { readdirSync as readdirSync11 } from "fs";
-import { join as join26, dirname as dirname24, basename as basename14 } from "path";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import { join as join26, dirname as dirname25, basename as basename14 } from "path";
+import { fileURLToPath as fileURLToPath4 } from "url";
 function getPackageDir2() {
   if (typeof __dirname !== "undefined" && __dirname) {
     const currentDirName = basename14(__dirname);
-    const parentDirName = basename14(dirname24(__dirname));
+    const parentDirName = basename14(dirname25(__dirname));
     if (currentDirName === "bridge") {
       return join26(__dirname, "..");
     }
@@ -17416,8 +17804,8 @@ function getPackageDir2() {
     }
   }
   try {
-    const __filename = fileURLToPath3(import.meta.url);
-    const __dirname2 = dirname24(__filename);
+    const __filename2 = fileURLToPath4(import.meta.url);
+    const __dirname2 = dirname25(__filename2);
     const currentDirName = basename14(__dirname2);
     if (currentDirName === "bridge") {
       return join26(__dirname2, "..");
@@ -18125,13 +18513,13 @@ var init_builtin_skill_entitlements = __esm({
 });
 
 // src/features/builtin-skills/registry.ts
-import { basename as basename15, dirname as dirname25, join as join27 } from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import { basename as basename15, dirname as dirname26, join as join27 } from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 function getPackageDir3() {
   if (typeof __dirname !== "undefined" && __dirname) {
     const currentDirName = basename15(__dirname);
-    const parentDirName = basename15(dirname25(__dirname));
-    const grandparentDirName = basename15(dirname25(dirname25(__dirname)));
+    const parentDirName = basename15(dirname26(__dirname));
+    const grandparentDirName = basename15(dirname26(dirname26(__dirname)));
     if (currentDirName === "bridge") {
       return join27(__dirname, "..");
     }
@@ -18140,8 +18528,8 @@ function getPackageDir3() {
     }
   }
   try {
-    const __filename = fileURLToPath4(import.meta.url);
-    const __dirname2 = dirname25(__filename);
+    const __filename2 = fileURLToPath5(import.meta.url);
+    const __dirname2 = dirname26(__filename2);
     return join27(__dirname2, "..", "..", "..");
   } catch {
     return process.cwd();
@@ -18185,10 +18573,18 @@ var init_client = __esm({
   }
 });
 
+// scripts/lib/jev-private-paths.mjs
+var init_jev_private_paths = __esm({
+  "scripts/lib/jev-private-paths.mjs"() {
+    "use strict";
+  }
+});
+
 // src/hooks/jev/resolver.ts
 var init_resolver2 = __esm({
   "src/hooks/jev/resolver.ts"() {
     "use strict";
+    init_jev_private_paths();
     init_client();
     init_config();
   }
@@ -18272,7 +18668,7 @@ var init_keyword_detector = __esm({
     );
     PATH_SEGMENT_CHARS = "[\\w.\\-\\u3000-\\u9FFF\\uAC00-\\uD7AF\\u0400-\\u04FF\\u0600-\\u06FF\\u0900-\\u097F\\u0E00-\\u0E7F\\u1000-\\u109F]";
     FILE_PATH_PATTERN = new RegExp(
-      "(^|[\\s\"'`(])(?:\\/)?(?:" + PATH_SEGMENT_CHARS + "+\\/)+(?:" + PATH_SEGMENT_CHARS + "*\\.\\w+|[\\w.\\-]+)",
+      "(^|(?!(?<=[\\s\"'`(])\\u3000)[\\s\"'`(])(?:\\/)?(?:" + PATH_SEGMENT_CHARS + "+\\/)+(?:" + PATH_SEGMENT_CHARS + "*\\.\\w+|[\\w.\\-]+)",
       "gm"
     );
     AUTOPILOT_COMMAND_VERBS = "fix|debug|investigate|resolve|handle|patch|address|implement|build|create|make|run|start|enable|activate|invoke|trigger|launch|plan|add|write|refactor|update|remove|migrate|finish|continue|do|go|test|review|check|verify|audit|analy[sz]e|inspect|deploy|install|configure|document|explain|find|search|generate|convert|ship|release|merge|prepare|design|draft|upgrade|rename|clean|optimi[sz]e|rewrite|summari[sz]e|compare|bring|ping|seed";
@@ -18523,7 +18919,7 @@ var init_delegation_enforcer = __esm({
 });
 
 // src/lib/security-config.ts
-import { existsSync as existsSync22, readFileSync as readFileSync16 } from "fs";
+import { existsSync as existsSync23, readFileSync as readFileSync16 } from "fs";
 import { join as join28 } from "path";
 function sanitizeSecurityOverrides(raw) {
   const result = {};
@@ -18545,7 +18941,7 @@ function loadSecurityFromConfigFiles() {
     join28(getConfigDir(), "claude-omc", "config.jsonc")
   ];
   for (const configPath of paths) {
-    if (!existsSync22(configPath)) continue;
+    if (!existsSync23(configPath)) continue;
     try {
       const content = readFileSync16(configPath, "utf-8");
       const parsed = parseJsonc(content);
@@ -18618,7 +19014,7 @@ var init_security_config = __esm({
 
 // src/team/model-contract.ts
 import { spawnSync as spawnSync4 } from "child_process";
-import { isAbsolute as isAbsolute10, posix as posixPath, win32 as win32Path2 } from "path";
+import { isAbsolute as isAbsolute11, posix as posixPath, win32 as win32Path2 } from "path";
 function windowsPathExtensions() {
   return new Set(
     (process.env.PATHEXT ?? DEFAULT_PATHEXT).split(";").map((extension) => extension.trim().toLowerCase()).filter(Boolean)
@@ -18645,7 +19041,7 @@ function getTrustedPrefixes() {
     trusted.push(`${home}/.cargo/bin`);
     trusted.push(`${home}/.grok/bin`);
   }
-  const custom = (process.env.OMC_TRUSTED_CLI_DIRS ?? "").split(":").map((part) => part.trim()).filter(Boolean).filter((part) => isAbsolute10(part));
+  const custom = (process.env.OMC_TRUSTED_CLI_DIRS ?? "").split(":").map((part) => part.trim()).filter(Boolean).filter((part) => isAbsolute11(part));
   trusted.push(...custom);
   return trusted;
 }
@@ -18715,20 +19111,20 @@ function getContract(agentType) {
   return contract;
 }
 function validateBinaryRef(binary) {
-  if (isAbsolute10(binary)) return;
+  if (isAbsolute11(binary)) return;
   if (/^[A-Za-z0-9._-]+$/.test(binary)) return;
   throw new Error(`Unsafe CLI binary reference: ${binary}`);
 }
 function resolveBinaryPath(binary) {
   validateBinaryRef(binary);
-  if (isAbsolute10(binary)) return binary;
+  if (isAbsolute11(binary)) return binary;
   try {
     const resolver = process.platform === "win32" ? "where" : "which";
     const searchTarget = process.platform === "win32" ? `$PATH:${binary}` : binary;
     const result = spawnSync4(resolver, [searchTarget], { timeout: 5e3, encoding: "utf8" });
     if (result.status !== 0) return binary;
     const firstPath = selectResolvedBinaryPath(result.stdout ?? "");
-    const isResolvedAbsolute = !!firstPath && (isAbsolute10(firstPath) || win32Path2.isAbsolute(firstPath));
+    const isResolvedAbsolute = !!firstPath && (isAbsolute11(firstPath) || win32Path2.isAbsolute(firstPath));
     return isResolvedAbsolute ? firstPath : binary;
   } catch {
     return binary;
@@ -18753,7 +19149,7 @@ function buildWorkerArgv(agentType, config) {
 }
 function validateWorkerLaunchDescriptor(value) {
   const descriptor = value;
-  if (!descriptor || descriptor.schema_version !== 1 || typeof descriptor.provider !== "string" || !Object.prototype.hasOwnProperty.call(descriptor, "model") || descriptor.model !== null && (typeof descriptor.model !== "string" || descriptor.model.length === 0) || typeof descriptor.binary !== "string" || descriptor.binary.length === 0 || descriptor.binary.includes("\0") || !(isAbsolute10(descriptor.binary) || win32Path2.isAbsolute(descriptor.binary)) || !Array.isArray(descriptor.args) || descriptor.args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
+  if (!descriptor || descriptor.schema_version !== 1 || typeof descriptor.provider !== "string" || !Object.prototype.hasOwnProperty.call(descriptor, "model") || descriptor.model !== null && (typeof descriptor.model !== "string" || descriptor.model.length === 0) || typeof descriptor.binary !== "string" || descriptor.binary.length === 0 || descriptor.binary.includes("\0") || !(isAbsolute11(descriptor.binary) || win32Path2.isAbsolute(descriptor.binary)) || !Array.isArray(descriptor.args) || descriptor.args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
     throw new Error("Invalid worker launch descriptor");
   }
   getContract(descriptor.provider);
@@ -19114,7 +19510,7 @@ var init_model_contract = __esm({
 
 // src/team/worker-bootstrap.ts
 import { mkdir as mkdir9, writeFile as writeFile7, appendFile as appendFile2 } from "fs/promises";
-import { join as join29, dirname as dirname26 } from "path";
+import { join as join29, dirname as dirname27 } from "path";
 function buildInstructionPath(...parts) {
   return join29(...parts).replaceAll("\\", "/");
 }
@@ -19398,7 +19794,7 @@ ${bootstrapInstructions}
 }
 async function composeInitialInbox(teamName, workerName, content, cwd, cliOutputContract) {
   const inboxPath = join29(teamStateRoot(cwd, sanitizeName(teamName)), "workers", sanitizeName(workerName), "inbox.md");
-  await mkdir9(dirname26(inboxPath), { recursive: true });
+  await mkdir9(dirname27(inboxPath), { recursive: true });
   const finalContent = cliOutputContract && !content.includes(cliOutputContract) ? `${content}
 ${cliOutputContract}` : content;
   await writeFile7(inboxPath, finalContent, "utf-8");
@@ -19408,7 +19804,7 @@ async function appendToInbox(teamName, workerName, message, cwd) {
   const safeWorker = sanitizeName(workerName);
   const inboxPath = join29(teamStateRoot(cwd, safeTeam), "workers", safeWorker, "inbox.md");
   validateResolvedPath(inboxPath, teamStateRoot(cwd, safeTeam));
-  await mkdir9(dirname26(inboxPath), { recursive: true });
+  await mkdir9(dirname27(inboxPath), { recursive: true });
   await appendFile2(inboxPath, `
 
 ---
@@ -19427,7 +19823,7 @@ async function writeWorkerOverlay(params) {
   const { teamName, workerName, cwd } = params;
   const overlay = generateWorkerOverlay(params);
   const overlayPath = join29(teamStateRoot(cwd, sanitizeName(teamName)), "workers", sanitizeName(workerName), "AGENTS.md");
-  await mkdir9(dirname26(overlayPath), { recursive: true });
+  await mkdir9(dirname27(overlayPath), { recursive: true });
   await writeFile7(overlayPath, overlay, "utf-8");
   return overlayPath;
 }
@@ -19516,7 +19912,7 @@ var init_jsonl = __esm({
 
 // src/team/mailbox-outstanding.ts
 import { readFile as readFile11, readdir as readdir4 } from "fs/promises";
-import { existsSync as existsSync23 } from "fs";
+import { existsSync as existsSync24 } from "fs";
 import { join as join30 } from "path";
 function safeString(value) {
   return typeof value === "string" ? value : "";
@@ -19541,7 +19937,7 @@ function messageToWorker(message) {
 }
 async function readMailboxFileMessages(filePath) {
   try {
-    if (!existsSync23(filePath)) return [];
+    if (!existsSync24(filePath)) return [];
     const raw = await readFile11(filePath, "utf-8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) return parsed;
@@ -19555,7 +19951,7 @@ async function readMailboxFileMessages(filePath) {
 }
 async function readMailboxFileMessagesJsonl(filePath) {
   try {
-    if (!existsSync23(filePath)) return [];
+    if (!existsSync24(filePath)) return [];
     const raw = await readFile11(filePath, "utf-8");
     const messages = [];
     for (const line of raw.split("\n")) {
@@ -19634,9 +20030,9 @@ var init_mailbox_outstanding = __esm({
 
 // src/team/events.ts
 import { randomUUID as randomUUID15 } from "crypto";
-import { dirname as dirname27 } from "path";
+import { dirname as dirname28 } from "path";
 import { mkdir as mkdir10, readFile as readFile12, appendFile as appendFile3 } from "fs/promises";
-import { existsSync as existsSync24 } from "fs";
+import { existsSync as existsSync25 } from "fs";
 async function appendTeamEvent(teamName, event, cwd) {
   const full = {
     event_id: randomUUID15(),
@@ -19645,7 +20041,7 @@ async function appendTeamEvent(teamName, event, cwd) {
     ...event
   };
   const p = absPath(cwd, TeamPaths.events(teamName));
-  await mkdir10(dirname27(p), { recursive: true });
+  await mkdir10(dirname28(p), { recursive: true });
   await appendFile3(p, `${JSON.stringify(full)}
 `, "utf8");
   return full;
@@ -19688,7 +20084,7 @@ async function emitMonitorDerivedEvents(teamName, tasks, workers, previousSnapsh
       }, cwd).catch(logDerivedEventFailure);
     }
     if (prevState === "working" && worker.status.state === "idle") {
-      const mailboxDir = dirname27(absPath(cwd, TeamPaths.mailbox(teamName, worker.name)));
+      const mailboxDir = dirname28(absPath(cwd, TeamPaths.mailbox(teamName, worker.name)));
       const outstanding = await countOutstandingForWorker(mailboxDir, worker.name);
       await appendTeamEvent(teamName, {
         type: "worker_idle",
@@ -20241,7 +20637,7 @@ var init_runtime_flags = __esm({
 // src/team/merge-coordinator.ts
 import { execFileSync as execFileSync6 } from "node:child_process";
 import { appendFileSync, mkdirSync as mkdirSync7, readFileSync as readFileSync17 } from "node:fs";
-import { isAbsolute as isAbsolute11, join as join31 } from "node:path";
+import { isAbsolute as isAbsolute12, join as join31 } from "node:path";
 function validateBranchName(branch) {
   if (!BRANCH_NAME_RE.test(branch)) {
     throw new Error(`Invalid branch name: "${branch}" \u2014 must match ${BRANCH_NAME_RE}`);
@@ -20259,7 +20655,7 @@ function configureHarnessMergeAttributes(repoRoot) {
     stdio: "pipe",
     windowsHide: true
   }).trim();
-  const resolvedCommonDir = isAbsolute11(commonDir) ? commonDir : join31(repoRoot, commonDir);
+  const resolvedCommonDir = isAbsolute12(commonDir) ? commonDir : join31(repoRoot, commonDir);
   const infoDir = join31(resolvedCommonDir, "info");
   mkdirSync7(infoDir, { recursive: true });
   const attrPath = join31(infoDir, "attributes");
@@ -20386,8 +20782,8 @@ var init_merge_coordinator = __esm({
 
 // src/team/leader-inbox.ts
 import { appendFile as appendFile4, mkdir as mkdir11, writeFile as writeFile8 } from "fs/promises";
-import { existsSync as existsSync25 } from "fs";
-import { dirname as dirname28, join as join32 } from "path";
+import { existsSync as existsSync26 } from "fs";
+import { dirname as dirname29, join as join32 } from "path";
 function leaderInboxPath(teamName, cwd) {
   const safe = sanitizeName(teamName);
   return join32(teamStateRoot(cwd, safe), "leader", "inbox.md");
@@ -20395,8 +20791,8 @@ function leaderInboxPath(teamName, cwd) {
 async function ensureLeaderInbox(teamName, cwd) {
   const inboxPath = leaderInboxPath(teamName, cwd);
   validateResolvedPath(inboxPath, teamStateRoot(cwd, sanitizeName(teamName)));
-  await mkdir11(dirname28(inboxPath), { recursive: true });
-  if (!existsSync25(inboxPath)) {
+  await mkdir11(dirname29(inboxPath), { recursive: true });
+  if (!existsSync26(inboxPath)) {
     await writeFile8(inboxPath, LEADER_INBOX_HEADER, "utf-8");
   }
   return inboxPath;
@@ -20404,7 +20800,7 @@ async function ensureLeaderInbox(teamName, cwd) {
 async function appendToLeaderInbox(teamName, message, cwd) {
   const inboxPath = leaderInboxPath(teamName, cwd);
   validateResolvedPath(inboxPath, teamStateRoot(cwd, sanitizeName(teamName)));
-  await mkdir11(dirname28(inboxPath), { recursive: true });
+  await mkdir11(dirname29(inboxPath), { recursive: true });
   await appendFile4(inboxPath, `
 
 ---
@@ -20492,9 +20888,9 @@ var init_conflict_mailbox = __esm({
 });
 
 // src/team/worker-commit-cadence.ts
-import { existsSync as existsSync26, watch as fsWatch } from "fs";
+import { existsSync as existsSync27, watch as fsWatch } from "fs";
 import { readFile as readFile13, writeFile as writeFile9, mkdir as mkdir12, unlink as unlink6 } from "fs/promises";
-import { join as join33, dirname as dirname29 } from "path";
+import { join as join33, dirname as dirname30 } from "path";
 import { exec as exec2 } from "child_process";
 function ownsCadence(ctx) {
   const current = cadenceOwners.get(ctx.worktreePath);
@@ -20561,7 +20957,7 @@ async function installPostToolUseHook(worktreePath, workerName) {
 }
 async function pauseHookViaSentinel(worktreePath) {
   const sentinelPath = join33(worktreePath, SENTINEL_FILENAME);
-  await mkdir12(dirname29(sentinelPath), { recursive: true });
+  await mkdir12(dirname30(sentinelPath), { recursive: true });
   await writeFile9(sentinelPath, "", "utf-8");
 }
 async function resumeHookViaSentinel(worktreePath) {
@@ -20572,7 +20968,7 @@ async function resumeHookViaSentinel(worktreePath) {
   }
 }
 function isHookPaused(worktreePath) {
-  return existsSync26(join33(worktreePath, SENTINEL_FILENAME));
+  return existsSync27(join33(worktreePath, SENTINEL_FILENAME));
 }
 function startFallbackPoller(worktreePath, workerName, opts) {
   assertSafeWorkerName(workerName);
@@ -20598,7 +20994,7 @@ function startFallbackPoller(worktreePath, workerName, opts) {
   };
   const watcher = fsWatch(worktreePath, { recursive: true }, (eventType, filename) => {
     if (stopped) return;
-    if (filename && (filename.startsWith(".git") || filename.startsWith(".git/"))) return;
+    if (filename && filename.split(/[\\/]/)[0] === ".git") return;
     scheduleDebounce();
   });
   return {
@@ -20670,9 +21066,9 @@ var init_worker_commit_cadence = __esm({
 
 // src/team/merge-orchestrator.ts
 import { execFileSync as execFileSync7 } from "node:child_process";
-import { existsSync as existsSync27 } from "node:fs";
+import { existsSync as existsSync28 } from "node:fs";
 import { mkdir as mkdir13, appendFile as appendFile5 } from "node:fs/promises";
-import { dirname as dirname30, join as join34 } from "node:path";
+import { dirname as dirname31, join as join34 } from "node:path";
 function mergerWorktreePathFor(repoRoot, teamName) {
   return join34(getOmcRoot(repoRoot), "team", sanitizeName(teamName), "merger");
 }
@@ -20716,7 +21112,7 @@ function assertRuntimeV2Gate() {
 }
 async function appendEvent(repoRoot, teamName, event) {
   const path4 = orchestratorEventLogPath(repoRoot, teamName);
-  await mkdir13(dirname30(path4), { recursive: true });
+  await mkdir13(dirname31(path4), { recursive: true });
   const full = {
     ts: (/* @__PURE__ */ new Date()).toISOString(),
     team: teamName,
@@ -20755,7 +21151,7 @@ function gitPath(worktreePath, gitPathName) {
   return join34(worktreePath, ".git", gitPathName);
 }
 function isRebaseInProgress(worktreePath) {
-  return existsSync27(gitPath(worktreePath, "rebase-merge"));
+  return existsSync28(gitPath(worktreePath, "rebase-merge"));
 }
 function isWorktreeRegistered(repoRoot, wtPath) {
   try {
@@ -20775,8 +21171,8 @@ function isWorktreeRegistered(repoRoot, wtPath) {
   return false;
 }
 function ensureMergerWorktree(repoRoot, mergerPath, leaderBranch) {
-  ensureDirWithMode(dirname30(mergerPath));
-  if (existsSync27(mergerPath) && isWorktreeRegistered(repoRoot, mergerPath)) {
+  ensureDirWithMode(dirname31(mergerPath));
+  if (existsSync28(mergerPath) && isWorktreeRegistered(repoRoot, mergerPath)) {
     return;
   }
   execFileSync7("git", ["worktree", "add", "--force", mergerPath, leaderBranch], {
@@ -20822,7 +21218,7 @@ async function startMergeOrchestrator(config) {
   configureHarnessMergeAttributes(config.repoRoot);
   const persistedPath = persistedStatePath(config.repoRoot, config.teamName);
   let persisted = { lastShas: {} };
-  if (existsSync27(persistedPath)) {
+  if (existsSync28(persistedPath)) {
     try {
       const { readFileSync: readFileSync21 } = await import("node:fs");
       persisted = JSON.parse(readFileSync21(persistedPath, "utf-8"));
@@ -21207,8 +21603,8 @@ ${dirtyFiles.map((f) => `- \`${f}\``).join("\n")}`;
               return false;
             }
           })(),
-          new Promise((resolve14) => {
-            const t = setTimeout(() => resolve14(false), remaining);
+          new Promise((resolve15) => {
+            const t = setTimeout(() => resolve15(false), remaining);
             if (typeof t.unref === "function") t.unref();
           })
         ]);
@@ -21228,7 +21624,7 @@ ${dirtyFiles.map((f) => `- \`${f}\``).join("\n")}`;
         } catch {
         }
         const auditPath = teardownAuditPath(config.repoRoot, config.teamName);
-        await mkdir13(dirname30(auditPath), { recursive: true });
+        await mkdir13(dirname31(auditPath), { recursive: true });
         for (const u of unmerged) {
           const row = JSON.stringify({
             type: "unmerged_at_shutdown",
@@ -21268,7 +21664,7 @@ ${unmerged.map((u) => `- ${u.workerName}: ${u.reason}`).join("\n")}`;
 async function recoverFromRestart(config) {
   const persistedPath = persistedStatePath(config.repoRoot, config.teamName);
   let persistedShasLoaded = 0;
-  if (existsSync27(persistedPath)) {
+  if (existsSync28(persistedPath)) {
     try {
       const { readFileSync: readFileSync21 } = await import("node:fs");
       const persisted = JSON.parse(readFileSync21(persistedPath, "utf-8"));
@@ -21336,9 +21732,9 @@ var init_merge_orchestrator = __esm({
 });
 
 // src/team/scaling.ts
-import { resolve as resolve11 } from "path";
+import { resolve as resolve12 } from "path";
 import { mkdir as mkdir14, readFile as readFile14, readdir as readdir5, rm as rm7 } from "fs/promises";
-import { existsSync as existsSync28 } from "node:fs";
+import { existsSync as existsSync29 } from "node:fs";
 function scaleUpFenceBlocks(config) {
   const attempt = config.active_scale_up;
   if (!attempt) return false;
@@ -21424,13 +21820,13 @@ async function recoverFailedScaleUpWorktreeUnderLock(instance, current) {
     throw new Error("scale_up_recovery_worker_still_persisted");
   }
   const workerDir = absPath(instance.cwd, TeamPaths.workerDir(instance.team_name, receipt.worker_name));
-  if (existsSync28(workerDir) && (await readdir5(workerDir)).length > 0) {
+  if (existsSync29(workerDir) && (await readdir5(workerDir)).length > 0) {
     throw new Error("scale_up_recovery_worker_effects_present");
   }
   removeWorkerWorktree(instance.team_name, receipt.worker_name, instance.cwd, receipt);
-  if (existsSync28(receipt.path)) throw new Error("scale_up_recovery_worktree_still_present");
-  if (existsSync28(workerDir)) await rm7(workerDir, { recursive: true, force: true });
-  if (existsSync28(workerDir)) throw new Error("scale_up_recovery_worker_state_remove_failed");
+  if (existsSync29(receipt.path)) throw new Error("scale_up_recovery_worktree_still_present");
+  if (existsSync29(workerDir)) await rm7(workerDir, { recursive: true, force: true });
+  if (existsSync29(workerDir)) throw new Error("scale_up_recovery_worker_state_remove_failed");
   if (authoritative.config.active_scale_up) {
     const nextRevision = authoritative.stateRevision + 1;
     const next = {
@@ -21474,6 +21870,7 @@ var init_scaling = __esm({
     init_types();
     init_monitor();
     init_tmux_session();
+    init_pane_tree_read();
     init_herdr_session();
     init_ready_timeout();
     init_state_paths();
@@ -21584,7 +21981,7 @@ var init_recovery_saga = __esm({
 });
 
 // src/team/worker-activation-gate.ts
-import { mkdir as mkdir15, readFile as readFile15, rename as rename6, writeFile as writeFile10 } from "node:fs/promises";
+import { mkdir as mkdir15, readFile as readFile15, rename as rename7, writeFile as writeFile10 } from "node:fs/promises";
 async function waitForRecoveryGateRecord(path4, expected, timeoutMs, pollIntervalMs = 100) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -21593,7 +21990,7 @@ async function waitForRecoveryGateRecord(path4, expected, timeoutMs, pollInterva
       if (value.recovery_id === expected.recovery_id && value.worker_name === expected.worker_name && value.replacement_generation === expected.replacement_generation && value.pane_attempt_id === expected.pane_attempt_id && value.launch_attempt_id === expected.launch_attempt_id && value.launch_nonce === expected.launch_nonce) return true;
     } catch {
     }
-    await new Promise((resolve14) => setTimeout(resolve14, pollIntervalMs));
+    await new Promise((resolve15) => setTimeout(resolve15, pollIntervalMs));
   }
   return false;
 }
@@ -21641,8 +22038,8 @@ __export(runtime_v2_exports, {
   waitForStartupEvidenceBudget: () => waitForStartupEvidenceBudget,
   writeWatchdogFailedMarker: () => writeWatchdogFailedMarker
 });
-import { join as join35, resolve as resolve12 } from "path";
-import { existsSync as existsSync29 } from "fs";
+import { join as join35, resolve as resolve13 } from "path";
+import { existsSync as existsSync30 } from "fs";
 import {
   link as link4,
   lstat as lstat6,
@@ -21719,7 +22116,7 @@ async function recoverDeadWorkerV2(teamName, cwd, {
       TeamPaths.recoveryRequestPending(requestId)
     );
     const existing = readRecoveryRequestReservation(cwd, requestId);
-    if (!existing && existsSync29(requestReservationPath)) {
+    if (!existing && existsSync30(requestReservationPath)) {
       throw new Error("invalid_persisted_state");
     }
     if (existing) {
@@ -22130,6 +22527,39 @@ function configuredPaneOwnership(config, worker) {
     ...identity ? { tmuxServerIdentity: identity } : {}
   };
 }
+function readWorkerPaneProcessTree(ownership) {
+  return capturePaneProcessTreeOfWorkerPane(ownership, paneTreeReadOps);
+}
+function readFencedWorkerPaneTree(ownership, persisted, earlier = []) {
+  return readFencedPaneTree(ownership, paneTreeReadOps, persisted, earlier);
+}
+function paneTreeFence(ownership, proved) {
+  let trees = [];
+  return {
+    read: async (persisted) => {
+      const kept = process.env.OMC_TEAM_KILL_PANE_TREE === "1" ? revivePaneTrees(persisted) : [];
+      let fresh = null;
+      if (process.env.OMC_TEAM_KILL_PANE_TREE === "1" && ownership?.tmuxServerIdentity && (!proved || await proved()))
+        fresh = await readWorkerPaneProcessTree(ownership);
+      const same = (a, b) => JSON.stringify(serializePaneTree(a)) === JSON.stringify(serializePaneTree(b));
+      trees = fresh && !kept.some((tree) => same(tree, fresh)) ? [...kept, fresh] : kept;
+      return trees.length > kept.length ? trees.map(serializePaneTree) : void 0;
+    },
+    terminate: async () => {
+      for (const tree of trees) await terminatePaneProcessTree(tree);
+    }
+  };
+}
+function workerPaneOwnershipInput(config, workerName, paneId) {
+  return {
+    provider: providerForTeamTarget(config.tmux_session, paneId),
+    providerTarget: config.tmux_session,
+    paneId,
+    leaderPaneId: config.leader_pane_id ?? "",
+    reservedPaneIds: config.workers.filter((candidate) => candidate.name !== workerName).map((candidate) => candidate.pane_id).filter((id) => Boolean(id)),
+    ...config.tmux_server_identity ? { tmuxServerIdentity: config.tmux_server_identity } : {}
+  };
+}
 async function getWorkerExecutionLiveness(teamName, cwd, instanceId, worker) {
   const providerLiveness = await getWorkerProviderLiveness(
     teamName,
@@ -22336,7 +22766,7 @@ async function waitForStartupEvidenceBudget(hasEvidence, budgetMs, delayMs = WOR
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) return false;
     await new Promise(
-      (resolve14) => setTimeout(resolve14, Math.min(delayMs, remainingMs))
+      (resolve15) => setTimeout(resolve15, Math.min(delayMs, remainingMs))
     );
   }
 }
@@ -22676,18 +23106,21 @@ async function spawnV2Worker(opts) {
     startupContext.attempt.attempt_id
   );
   const cleanupStartedLaunch = async (reason) => {
+    const fence = paneTreeFence(ownership);
     const cleaned = await retireAndCleanupCurrentWorkerLaunchAttempt(
       startupContext.attempt,
       reason,
       async () => {
         try {
+          await fence.terminate();
           if (await getOwnedWorkerLiveness(ownership) === "dead") return true;
           await killOwnedWorkerPane(ownership);
           return await getOwnedWorkerLiveness(ownership) === "dead";
         } catch {
           return false;
         }
-      }
+      },
+      fence.read
     ).catch(() => false);
     if (!cleaned)
       throw new Error(
@@ -22985,17 +23418,20 @@ async function recordUnaddressableRecoveryPaneFailure(input, recoveryId, paneAtt
 async function cleanupRecoveryPaneAttempt(input, recoveryId, pending, reason) {
   let providerStopped = false;
   if (pending.startupContext) {
+    const fence = paneTreeFence(pending.ownership);
     providerStopped = await retireAndCleanupCurrentWorkerLaunchAttempt(
       pending.startupContext.attempt,
       reason,
       async () => {
         try {
+          await fence.terminate();
           await killOwnedWorkerPane(pending.ownership);
           return await getOwnedWorkerLiveness(pending.ownership) === "dead";
         } catch {
           return false;
         }
-      }
+      },
+      fence.read
     ).catch(() => false);
   }
   if (!providerStopped) {
@@ -23497,14 +23933,14 @@ async function readOrCreateRecoveryAttempt(input, recoveryId, replacementGenerat
   }
 }
 function waitForBootstrapRecoveryEvidence(delayMs, signal) {
-  return new Promise((resolve14, reject) => {
+  return new Promise((resolve15, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new Error("bootstrap_recovery_evidence_aborted"));
       return;
     }
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
-      resolve14();
+      resolve15();
     }, delayMs);
     const onAbort = () => {
       clearTimeout(timer);
@@ -24623,39 +25059,44 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
           return { ok: false, error: "worker_cleanup_incomplete" };
         }
         for (const priorLaunch of priorLaunches) {
+          const priorOwnership = configuredPaneOwnership(owner.config, {
+            pane_id: priorLaunch.pane_id
+          });
+          const adoptPrior = async () => owner.config.tmux_session && leaderPaneId ? adoptWorkerPaneOwnership({
+            provider: providerForTeamTarget(
+              owner.config.tmux_session,
+              priorLaunch.pane_id
+            ),
+            providerTarget: owner.config.tmux_session,
+            paneId: priorLaunch.pane_id,
+            leaderPaneId,
+            reservedPaneIds,
+            ...tmuxServerIdentityForTarget(
+              owner.config.tmux_session,
+              owner.config.tmux_server_identity
+            ) ? {
+              tmuxServerIdentity: tmuxServerIdentityForTarget(
+                owner.config.tmux_session,
+                owner.config.tmux_server_identity
+              )
+            } : {}
+          }) : null;
+          const fence = paneTreeFence(
+            priorOwnership,
+            async () => (await adoptPrior())?.ok === true
+          );
           const cleaned = await retireAndCleanupCurrentWorkerLaunchAttempt(
             priorLaunch,
             "recovery_replacement",
             async () => {
-              const priorOwnership = configuredPaneOwnership(owner.config, {
-                pane_id: priorLaunch.pane_id
-              });
+              await fence.terminate();
               let paneLiveness = priorOwnership ? await getOwnedWorkerLiveness(priorOwnership).catch(
                 () => "unknown"
               ) : "unknown";
               if (paneLiveness === "dead") return true;
-              if (paneLiveness !== "alive" || !owner.config.tmux_session || !leaderPaneId)
-                return false;
-              const adopted = await adoptWorkerPaneOwnership({
-                provider: providerForTeamTarget(
-                  owner.config.tmux_session,
-                  priorLaunch.pane_id
-                ),
-                providerTarget: owner.config.tmux_session,
-                paneId: priorLaunch.pane_id,
-                leaderPaneId,
-                reservedPaneIds,
-                ...tmuxServerIdentityForTarget(
-                  owner.config.tmux_session,
-                  owner.config.tmux_server_identity
-                ) ? {
-                  tmuxServerIdentity: tmuxServerIdentityForTarget(
-                    owner.config.tmux_session,
-                    owner.config.tmux_server_identity
-                  )
-                } : {}
-              });
-              if (!adopted.ok) return false;
+              if (paneLiveness !== "alive") return false;
+              const adopted = await adoptPrior();
+              if (!adopted?.ok) return false;
               for (let cleanupAttempt = 0; cleanupAttempt < 2; cleanupAttempt++) {
                 await killOwnedWorkerPane(adopted.ownership).catch(
                   () => void 0
@@ -24667,7 +25108,8 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
                 if (paneLiveness !== "alive") return false;
               }
               return false;
-            }
+            },
+            fence.read
           );
           if (!cleaned)
             return { ok: false, error: "worker_cleanup_incomplete" };
@@ -25150,7 +25592,7 @@ ${recoveryContract}` : ""}`;
           const launchedRecord = JSON.parse(
             await readFile16(launchedPath, "utf8")
           );
-          providerLive = Number.isInteger(launchedRecord.provider_pid) && typeof launchedRecord.provider_start_identity === "string" && (launchedRecord.supervisor_completion_path === void 0 || typeof launchedRecord.supervisor_completion_path === "string" && launchedRecord.supervisor_completion_path.trim().length > 0 && !existsSync29(launchedRecord.supervisor_completion_path)) && await isProcessIdentityLive(
+          providerLive = Number.isInteger(launchedRecord.provider_pid) && typeof launchedRecord.provider_start_identity === "string" && (launchedRecord.supervisor_completion_path === void 0 || typeof launchedRecord.supervisor_completion_path === "string" && launchedRecord.supervisor_completion_path.trim().length > 0 && !existsSync30(launchedRecord.supervisor_completion_path)) && await isProcessIdentityLive(
             launchedRecord.provider_pid,
             launchedRecord.provider_start_identity,
             Date.now() + 1e3
@@ -25343,7 +25785,7 @@ async function rollbackUnpersistedNativeWorktreeStartup(teamName, cwd, cause, in
       }
     }
     await rm8(teamRoot, { recursive: true, force: true });
-    if (existsSync29(teamRoot)) {
+    if (existsSync30(teamRoot)) {
       await writeFailureMarker({
         rollback_error: "startup_state_removal_unverified"
       });
@@ -25446,28 +25888,29 @@ async function rollbackStartedNativeWorktreeStartup(args) {
           `worker_cleanup_incomplete:${worker.name}:launch_attempt_identity_unverified`
         );
       }
+      const ownership = {
+        provider: providerForTeamTarget(args.sessionName, worker.paneId),
+        providerTarget: args.sessionName,
+        paneId: worker.paneId,
+        splitTarget: "",
+        leaderPaneId: args.leaderPaneId ?? "",
+        reservedPaneIds: args.workerPaneIds.filter((p) => p !== worker.paneId),
+        source: "adopted",
+        ...worker.paneId.startsWith("%") && args.tmuxServerIdentity ? { tmuxServerIdentity: args.tmuxServerIdentity } : {}
+      };
+      const fence = paneTreeFence(ownership);
       const cleaned = await retireAndCleanupCurrentWorkerLaunchAttempt(
         attempt,
         "startup_rollback",
         async () => {
-          const ownership = {
-            provider: providerForTeamTarget(args.sessionName, worker.paneId),
-            providerTarget: args.sessionName,
-            paneId: worker.paneId,
-            splitTarget: "",
-            leaderPaneId: args.leaderPaneId ?? "",
-            reservedPaneIds: args.workerPaneIds.filter(
-              (p) => p !== worker.paneId
-            ),
-            source: "adopted",
-            ...worker.paneId.startsWith("%") && args.tmuxServerIdentity ? { tmuxServerIdentity: args.tmuxServerIdentity } : {}
-          };
+          await fence.terminate();
           if (await getOwnedWorkerLiveness(ownership) === "dead") return true;
           await killOwnedWorkerPane({
             ...ownership
           });
           return await getOwnedWorkerLiveness(ownership) === "dead";
-        }
+        },
+        fence.read
       );
       if (cleaned !== true) {
         await writeStartedStartupRollbackEvidence({
@@ -25594,7 +26037,7 @@ async function startTeamV2(config) {
   }
   const instance = createTeamInstanceBinding({
     teamName: sanitized,
-    cwd: resolve12(config.cwd),
+    cwd: resolve13(config.cwd),
     ...config.instanceId !== void 0 ? { instanceId: config.instanceId } : {}
   });
   const leaderCwd = instance.cwd;
@@ -26461,7 +26904,7 @@ async function processCliWorkerVerdictsUnderLock(teamName, cwd, expectedInstance
 `
     ).catch(logCursorTransitionMarkerFailure);
   };
-  const { rename: rename7 } = await import("fs/promises");
+  const { rename: rename8 } = await import("fs/promises");
   const {
     renameSync: renameSync6,
     readFileSync: readFileSync21,
@@ -26475,7 +26918,7 @@ async function processCliWorkerVerdictsUnderLock(teamName, cwd, expectedInstance
     );
     let moved = false;
     try {
-      await rename7(outputFile, stalePath);
+      await rename8(outputFile, stalePath);
       moved = true;
     } catch {
     }
@@ -26690,7 +27133,7 @@ async function processCliWorkerVerdictsUnderLock(teamName, cwd, expectedInstance
       ).catch(logEventFailure);
       if (verdictFile === processingOutputFile) {
         try {
-          await rename7(verdictFile, processedOutputFile);
+          await rename8(verdictFile, processedOutputFile);
         } catch {
         }
       }
@@ -26777,7 +27220,7 @@ async function processCliWorkerVerdictsUnderLock(teamName, cwd, expectedInstance
         const taskAlreadyRecorded = cursorVerdictTask.owner === worker.name && (cursorVerdictTask.status === "completed" || cursorVerdictTask.status === "failed") && typeof cursorVerdictTask.role === "string" && normalizeDelegationRole(cursorVerdictTask.role) === workerRole && metadata?.verdict_source === "cli_worker_output_contract" && metadata.verdict_claim_token === payload.claim_token && metadata.verdict_task_version === payload.task_version && (worker.launch_attempt_id === void 0 || metadata.verdict_worker_launch_attempt_id === worker.launch_attempt_id) && metadata.verdict === payload.verdict;
         let quarantined = true;
         try {
-          await rename7(verdictFile, processedOutputFile);
+          await rename8(verdictFile, processedOutputFile);
         } catch {
           quarantined = false;
         }
@@ -27129,7 +27572,7 @@ Subagent skip reason: ${CURSOR_RUNTIME_POLICY_SKIP_REASON}` : cursorSummary;
             const binding = await readNonCursorVerdictBinding(bindingPath);
             if (binding.kind !== "valid" || binding.binding.artifact_fingerprint !== nonCursorArtifactFingerprint || binding.binding.worker_name !== worker.name || binding.binding.task_id !== targetTaskId || binding.binding.task_version !== observedTaskVersion)
               return;
-            await rename7(verdictFile, processedOutputFile);
+            await rename8(verdictFile, processedOutputFile);
             await rm8(bindingPath, { force: true });
           },
           100
@@ -27138,7 +27581,7 @@ Subagent skip reason: ${CURSOR_RUNTIME_POLICY_SKIP_REASON}` : cursorSummary;
       }
     } else {
       try {
-        await rename7(verdictFile, processedOutputFile);
+        await rename8(verdictFile, processedOutputFile);
       } catch {
       }
     }
@@ -27414,7 +27857,7 @@ async function cleanupStaleReservations(teamName, cwd) {
           cwd,
           TeamPaths.teamInstanceReservation(workspaceHash2, sanitized)
         );
-        if (!existsSync29(reservationPath2)) return;
+        if (!existsSync30(reservationPath2)) return;
         const contentStr = await readFile16(reservationPath2, "utf-8");
         const reservation = JSON.parse(contentStr);
         if (!(reservation && typeof reservation === "object" && !Array.isArray(reservation) && "owner" in reservation && typeof reservation.owner === "object")) {
@@ -27447,7 +27890,7 @@ async function cleanupAbandonedTeamState(teamName, cwd) {
         cwd,
         TeamPaths.teamInstanceReservation(workspaceHash2, sanitized)
       );
-      if (existsSync29(reservationPath2)) {
+      if (existsSync30(reservationPath2)) {
         try {
           const contentStr = await readFile16(reservationPath2, "utf-8");
           const reservation = JSON.parse(contentStr);
@@ -27463,7 +27906,7 @@ async function cleanupAbandonedTeamState(teamName, cwd) {
         }
       }
       const teamRoot = teamStateRoot(cwd, sanitized);
-      if (existsSync29(teamRoot)) {
+      if (existsSync30(teamRoot)) {
         try {
           await rm8(teamRoot, { recursive: true, force: true });
         } catch (error) {
@@ -27778,7 +28221,7 @@ async function shutdownTeamV2Owned(teamName, cwd, options = {}) {
   };
   if (!config) {
     const cleanupSafety = inspectTeamWorktreeCleanupSafety(sanitized, cwd);
-    if (cleanupSafety.hasEvidence || existsSync29(absPath(cwd, TeamPaths.root(sanitized)))) {
+    if (cleanupSafety.hasEvidence || existsSync30(absPath(cwd, TeamPaths.root(sanitized)))) {
       process.stderr.write(
         "[team/runtime-v2] preserving team state because config is missing and worktree cleanup evidence remains\n"
       );
@@ -27806,6 +28249,61 @@ async function shutdownTeamV2Owned(teamName, cwd, options = {}) {
       cwd
     ).catch(logEventFailure);
   }
+  const startConfig = config;
+  const earlyPaneTrees = /* @__PURE__ */ new Map();
+  const captureUnsaved = [];
+  const capturedAttempts = /* @__PURE__ */ new Map();
+  const captureEarlyPaneTree = async (worker) => {
+    try {
+      const initialOwnership = configuredPaneOwnership(startConfig, worker);
+      if (!worker.pane_id?.startsWith("%") || !initialOwnership || await getOwnedWorkerLiveness(initialOwnership) === "dead")
+        return;
+      const ownership = await adoptWorkerPaneOwnership(
+        workerPaneOwnershipInput(startConfig, worker.name, worker.pane_id)
+      );
+      if (!ownership.ok || !ownership.ownership.tmuxServerIdentity) return;
+      const tree = await readWorkerPaneProcessTree(ownership.ownership);
+      if (!tree) return;
+      const known = earlyPaneTrees.get(worker.name);
+      const held = known?.paneId === ownership.ownership.paneId ? known.trees : [];
+      const isNew = uniquePaneTrees([...held, tree]).length !== held.length;
+      if (!isNew && !captureUnsaved.includes(worker.name)) return;
+      const trees = isNew ? [...held, tree] : held;
+      if (isNew) earlyPaneTrees.set(worker.name, { paneId: ownership.ownership.paneId, trees });
+      const provider = worker.launch_descriptor?.provider ?? worker.worker_cli;
+      const attempt = capturedAttempts.get(worker.name) ?? (provider && worker.launch_attempt_id ? await loadWorkerLaunchAttempt({
+        cwd,
+        teamName: sanitized,
+        instanceId: shutdownInstance.instance_id,
+        workerName: worker.name,
+        paneId: worker.pane_id,
+        provider,
+        attemptId: worker.launch_attempt_id,
+        runtimeCliPath: resolveRuntimeCliPath()
+      }) : null);
+      if (attempt) capturedAttempts.set(worker.name, attempt);
+      const saved = !!attempt && await addToWorkerLaunchFencedCapture(attempt, trees.map(serializePaneTree)).catch(() => false);
+      const at = captureUnsaved.indexOf(worker.name);
+      if (saved && at >= 0) captureUnsaved.splice(at, 1);
+      else if (!saved && at < 0) captureUnsaved.push(worker.name);
+    } catch {
+    }
+  };
+  const treeKillSwitch = process.env.OMC_TEAM_KILL_PANE_TREE === "1";
+  if (treeKillSwitch) await Promise.all(startConfig.workers.map(captureEarlyPaneTree));
+  const preserveForUnsavedCapture = async () => {
+    process.stderr.write(
+      `[team/runtime-v2] preserving panes/worktrees/state because the pane process tree could not be saved: ${captureUnsaved.join(", ")}
+`
+    );
+    if (!await rollbackShutdownForRetry()) await finalizeAutoMerge();
+    return {
+      outcome: "preserved",
+      reason: "provider_cleanup_unverified",
+      workers: [...captureUnsaved]
+    };
+  };
+  if (captureUnsaved.length > 0) return preserveForUnsavedCapture();
   const shutdownRequestTimes = /* @__PURE__ */ new Map();
   for (const w of config.workers) {
     try {
@@ -27846,6 +28344,7 @@ If you accept, exit your session. If you reject, remain active for task work and
   const rejected = [];
   const ackedWorkers = /* @__PURE__ */ new Set();
   while (Date.now() < deadline) {
+    if (treeKillSwitch) await Promise.all(startConfig.workers.map(captureEarlyPaneTree));
     for (const w of config.workers) {
       if (ackedWorkers.has(w.name)) continue;
       const ack = await readShutdownAck(
@@ -27872,6 +28371,10 @@ If you accept, exit your session. If you reject, remain active for task work and
     }
     if (rejected.length > 0 && !force) {
       const detail = rejected.map((r) => `${r.worker}:${r.reason}`).join(",");
+      for (const { worker } of rejected) {
+        const attempt = capturedAttempts.get(worker);
+        if (attempt) await discardWorkerLaunchFencedCapture(attempt).catch(() => void 0);
+      }
       if (!await rollbackRejectedShutdownFence(config)) {
         throw new Error(`shutdown_rejected_fence_lost:${detail}`);
       }
@@ -27906,14 +28409,9 @@ If you accept, exit your session. If you reject, remain active for task work and
     const initialPaneLiveness = initialOwnership ? await getOwnedWorkerLiveness(initialOwnership) : "unknown";
     let paneOwnership = null;
     if (initialPaneLiveness !== "dead") {
-      const ownership = await adoptWorkerPaneOwnership({
-        provider: providerForTeamTarget(config.tmux_session, worker.pane_id),
-        providerTarget: config.tmux_session,
-        paneId: worker.pane_id,
-        leaderPaneId: config.leader_pane_id ?? "",
-        reservedPaneIds: config.workers.filter((candidate) => candidate.name !== worker.name).map((candidate) => candidate.pane_id).filter((paneId) => Boolean(paneId)),
-        ...config.tmux_server_identity ? { tmuxServerIdentity: config.tmux_server_identity } : {}
-      });
+      const ownership = await adoptWorkerPaneOwnership(
+        workerPaneOwnershipInput(config, worker.name, worker.pane_id)
+      );
       if (!ownership.ok) {
         if (!options.force) {
           providerCleanupFailures.push(worker.name);
@@ -27922,6 +28420,11 @@ If you accept, exit your session. If you reject, remain active for task work and
       }
       paneOwnership = ownership.ownership;
     }
+    const earlyPaneTree = earlyPaneTrees.get(worker.name);
+    const earlyTrees = earlyPaneTree?.paneId === worker.pane_id ? earlyPaneTree.trees : [];
+    const earlyTree = earlyTrees[0] ?? null;
+    const laterEarlyTrees = earlyTrees.slice(1);
+    const paneTree = await readWorkerPaneProcessTree(paneOwnership);
     const attempt = await loadWorkerLaunchAttempt({
       cwd,
       teamName: sanitized,
@@ -27932,11 +28435,16 @@ If you accept, exit your session. If you reject, remain active for task work and
       attemptId: worker.launch_attempt_id,
       runtimeCliPath: resolveRuntimeCliPath()
     });
+    let fencedTrees = [];
     if (!attempt || !await retireAndCleanupCurrentWorkerLaunchAttempt(
       attempt,
       "team_shutdown",
       async () => {
         try {
+          await terminatePaneProcessTree(earlyTree);
+          for (const tree of laterEarlyTrees) await terminatePaneProcessTree(tree);
+          await terminatePaneProcessTree(paneTree);
+          for (const tree of fencedTrees) await terminatePaneProcessTree(tree);
           let lastLiveness = paneOwnership ? await getOwnedWorkerLiveness(paneOwnership) : initialPaneLiveness;
           if (lastLiveness === "dead") return true;
           if (!paneOwnership) return false;
@@ -27956,6 +28464,11 @@ If you accept, exit your session. If you reject, remain active for task work and
           paneCleanupUnknown.push(worker.name);
           return false;
         }
+      },
+      async (persisted) => {
+        const read = await readFencedWorkerPaneTree(paneOwnership, persisted, [...earlyTrees, paneTree]);
+        fencedTrees = read.trees;
+        return read.record;
       }
     ))
       providerCleanupFailures.push(worker.name);
@@ -28243,7 +28756,7 @@ async function resumeTeamV2(teamName, cwd) {
 async function findActiveTeamsV2(cwd) {
   return withTeamStatePathScope(cwd, async () => {
     const root = absPath(cwd, ".omc/state/team");
-    if (!existsSync29(root)) return [];
+    if (!existsSync30(root)) return [];
     const entries = await readdir6(root, { withFileTypes: true });
     const active = [];
     for (const e of entries) {
@@ -28257,7 +28770,7 @@ async function findActiveTeamsV2(cwd) {
     return active;
   });
 }
-var runtimeOwnerRecoveryClient, orchestratorByTeam, cadenceByTeam, MONITOR_SIGNAL_STALE_MS, WORKER_STARTUP_EVIDENCE_POLL_INTERVAL_MS, WORKER_STARTUP_EVIDENCE_POLICIES, ENGAGED_PANE_RECHECK_TIMEOUT_ENV, MAX_ENGAGED_PANE_RECHECK_BUDGET_MS, CLAIM_ERROR_CAPTURE_MAX, CLAIM_ERROR_JSON_LINES_MAX, CLAIM_ERROR_LINE_MAX, CLAIM_ERROR_CODES, pendingRecoveryPanes, RECOVERY_OWNER_RETRY_DEADLINE_MS, BOOTSTRAP_RECOVERY_EVIDENCE_POLL_MS, BOOTSTRAP_RECOVERY_EVIDENCE_MAX_WAIT_MS, recoveryOwnerAttempts, TEAM_INSTANCE_FINAL_DISPOSAL_AUTHORIZATION, CIRCUIT_BREAKER_THRESHOLD, CircuitBreakerV2, CURSOR_RUNTIME_POLICY_SKIP_REASON, CURSOR_RUNTIME_POLICY_SKIP_PROVENANCE, CURSOR_DELEGATION_EVIDENCE_LINE;
+var runtimeOwnerRecoveryClient, orchestratorByTeam, cadenceByTeam, MONITOR_SIGNAL_STALE_MS, paneTreeReadOps, WORKER_STARTUP_EVIDENCE_POLL_INTERVAL_MS, WORKER_STARTUP_EVIDENCE_POLICIES, ENGAGED_PANE_RECHECK_TIMEOUT_ENV, MAX_ENGAGED_PANE_RECHECK_BUDGET_MS, CLAIM_ERROR_CAPTURE_MAX, CLAIM_ERROR_JSON_LINES_MAX, CLAIM_ERROR_LINE_MAX, CLAIM_ERROR_CODES, pendingRecoveryPanes, RECOVERY_OWNER_RETRY_DEADLINE_MS, BOOTSTRAP_RECOVERY_EVIDENCE_POLL_MS, BOOTSTRAP_RECOVERY_EVIDENCE_MAX_WAIT_MS, recoveryOwnerAttempts, TEAM_INSTANCE_FINAL_DISPOSAL_AUTHORIZATION, CIRCUIT_BREAKER_THRESHOLD, CircuitBreakerV2, CURSOR_RUNTIME_POLICY_SKIP_REASON, CURSOR_RUNTIME_POLICY_SKIP_PROVENANCE, CURSOR_DELEGATION_EVIDENCE_LINE;
 var init_runtime_v2 = __esm({
   "src/team/runtime-v2.ts"() {
     "use strict";
@@ -28273,6 +28786,7 @@ var init_runtime_v2 = __esm({
     init_contracts();
     init_model_contract();
     init_tmux_session();
+    init_pane_tree_read();
     init_herdr_session();
     init_pane_readiness();
     init_worker_bootstrap();
@@ -28309,6 +28823,10 @@ var init_runtime_v2 = __esm({
     orchestratorByTeam = /* @__PURE__ */ new Map();
     cadenceByTeam = /* @__PURE__ */ new Map();
     MONITOR_SIGNAL_STALE_MS = 3e4;
+    paneTreeReadOps = {
+      verifyTeamTargetOwnership: (target) => verifyTeamTargetOwnership(target),
+      capturePaneProcessTree: (identity, paneId) => capturePaneProcessTree(identity, paneId)
+    };
     WORKER_STARTUP_EVIDENCE_POLL_INTERVAL_MS = 250;
     WORKER_STARTUP_EVIDENCE_POLICIES = {
       // Claude's interactive transport can lose a submit, so retain the existing
@@ -28446,7 +28964,7 @@ function hardenWindowsExeSearch() {
 import { randomUUID as randomUUID17 } from "crypto";
 import { spawn as spawn3 } from "child_process";
 import {
-  existsSync as existsSync32,
+  existsSync as existsSync33,
   mkdirSync as mkdirSync8,
   readFileSync as readFileSync20,
   renameSync as renameSync5,
@@ -28454,8 +28972,8 @@ import {
   writeFileSync as writeFileSync8
 } from "fs";
 import { readFile as readFile18 } from "fs/promises";
-import { dirname as dirname32, join as join39, resolve as resolve13 } from "path";
-import { fileURLToPath as fileURLToPath5 } from "url";
+import { dirname as dirname33, join as join39, resolve as resolve14 } from "path";
+import { fileURLToPath as fileURLToPath6 } from "url";
 
 // src/team/api-interop.ts
 init_worktree_paths();
@@ -28473,8 +28991,8 @@ init_recovery_request_store();
 init_git_worktree();
 init_swallowed_error();
 init_types();
-import { existsSync as existsSync30, readFileSync as readFileSync18 } from "node:fs";
-import { dirname as dirname31, join as join36, resolve as resolvePath } from "node:path";
+import { existsSync as existsSync31, readFileSync as readFileSync18 } from "node:fs";
+import { dirname as dirname32, join as join36, resolve as resolvePath } from "node:path";
 var TEAM_UPDATE_TASK_MUTABLE_FIELDS = /* @__PURE__ */ new Set(["subject", "description", "blocked_by", "requires_code_change", "delegation"]);
 var TEAM_UPDATE_TASK_REQUEST_FIELDS = /* @__PURE__ */ new Set(["team_name", "task_id", "workingDirectory", ...TEAM_UPDATE_TASK_MUTABLE_FIELDS]);
 var RECOVER_WORKER_REQUEST_FIELDS = /* @__PURE__ */ new Set(["team_name", "worker", "request_id", "timeout_ms"]);
@@ -28631,7 +29149,7 @@ function parseTaskDelegationPlan(value) {
 function teamStateExists(teamName, candidateCwd) {
   if (!TEAM_NAME_SAFE_PATTERN.test(teamName)) return false;
   const teamRoot = join36(getOmcRoot(candidateCwd), "state", "team", teamName);
-  return existsSync30(join36(teamRoot, "config.json")) || existsSync30(join36(teamRoot, "tasks")) || existsSync30(teamRoot);
+  return existsSync31(join36(teamRoot, "config.json")) || existsSync31(join36(teamRoot, "tasks")) || existsSync31(teamRoot);
 }
 function parseTeamWorkerEnv(raw) {
   if (typeof raw !== "string" || raw.trim() === "") return null;
@@ -28693,7 +29211,7 @@ async function executeTeamCleanupViaRuntime(teamName, cwd, options = {}) {
   if (shutdown.outcome !== "cleaned") throw new Error(`team_shutdown_${shutdown.outcome}:${shutdown.reason}`);
 }
 function readTeamStateLocationMetadata(path4) {
-  if (!existsSync30(path4)) return null;
+  if (!existsSync31(path4)) return null;
   try {
     const parsed = JSON.parse(readFileSync18(path4, "utf8"));
     return {
@@ -28712,7 +29230,7 @@ function stateRootToWorkingDirectory(stateRoot2) {
     if (idx >= 0) {
       const workspaceRoot = absolute.slice(0, idx);
       if (workspaceRoot && workspaceRoot !== "/") return workspaceRoot;
-      return dirname31(dirname31(dirname31(dirname31(absolute))));
+      return dirname32(dirname32(dirname32(dirname32(absolute))));
     }
   }
   for (const marker of ["/.omc/state", "/.omx/state"]) {
@@ -28720,10 +29238,10 @@ function stateRootToWorkingDirectory(stateRoot2) {
     if (idx >= 0) {
       const workspaceRoot = absolute.slice(0, idx);
       if (workspaceRoot && workspaceRoot !== "/") return workspaceRoot;
-      return dirname31(dirname31(absolute));
+      return dirname32(dirname32(absolute));
     }
   }
-  return dirname31(dirname31(absolute));
+  return dirname32(dirname32(absolute));
 }
 function teamStateRootsMatch(teamName, leaderCwd, advertisedRoot, discoveredRoot, discoveredCwd) {
   const expectedCanonicalRoot = resolvePath(canonicalTeamStateRoot(leaderCwd, teamName));
@@ -28734,7 +29252,7 @@ function teamStateRootsMatch(teamName, leaderCwd, advertisedRoot, discoveredRoot
 }
 function resolveTeamWorkingDirectoryFromMetadata(teamName, candidateCwd) {
   const teamRoot = join36(getOmcRoot(candidateCwd), "state", "team", teamName);
-  if (!existsSync30(teamRoot)) return null;
+  if (!existsSync31(teamRoot)) return null;
   const resolveValidatedLeaderCwd = (path4) => {
     const metadata = readTeamStateLocationMetadata(path4);
     if (!metadata?.leaderCwd || !metadata.teamStateRoot) return null;
@@ -28787,7 +29305,7 @@ function resolveTeamWorkingDirectory(teamName, preferredCwd) {
       if (teamStateExists(normalizedTeamName, cursor)) {
         return resolveTeamWorkingDirectoryFromMetadata(normalizedTeamName, cursor) ?? cursor;
       }
-      const parent = dirname31(cursor);
+      const parent = dirname32(cursor);
       if (!parent || parent === cursor) break;
       cursor = parent;
     }
@@ -29702,7 +30220,7 @@ init_paths();
 
 // src/planning/artifacts.ts
 init_worktree_paths();
-import { readdirSync as readdirSync12, readFileSync as readFileSync19, existsSync as existsSync31 } from "fs";
+import { readdirSync as readdirSync12, readFileSync as readFileSync19, existsSync as existsSync32 } from "fs";
 import { join as join38 } from "path";
 
 // src/planning/artifact-names.ts
@@ -29857,7 +30375,7 @@ function readPlanningArtifacts(cwd) {
   const prdPaths = [];
   const testSpecPaths = [];
   for (const plansDir of getPlansDirCandidates(cwd)) {
-    if (!existsSync31(plansDir)) {
+    if (!existsSync32(plansDir)) {
       continue;
     }
     try {
@@ -30045,11 +30563,11 @@ function resolveRuntimeCliPath2(env = process.env) {
   if (env.OMC_RUNTIME_CLI_PATH) {
     return env.OMC_RUNTIME_CLI_PATH;
   }
-  const moduleDir = dirname32(fileURLToPath5(import.meta.url));
+  const moduleDir = dirname33(fileURLToPath6(import.meta.url));
   return join39(moduleDir, "../../bridge/runtime-cli.cjs");
 }
 function ensureJobsDir(jobsDir) {
-  if (!existsSync32(jobsDir)) {
+  if (!existsSync33(jobsDir)) {
     mkdirSync8(jobsDir, { recursive: true });
   }
 }
@@ -30369,7 +30887,7 @@ async function startTeamJob(input) {
   if (typeof input.cwd !== "string" || input.cwd.trim().length === 0) {
     throw new Error("cwd must be a non-empty path");
   }
-  const cwd = resolve13(input.cwd);
+  const cwd = resolve14(input.cwd);
   await assertTeamSpawnAllowed(cwd);
   if (!Array.isArray(input.agentTypes) || input.agentTypes.length === 0) {
     throw new Error("agentTypes must be a non-empty array");
@@ -30501,7 +31019,7 @@ async function waitForTeamJob(jobId, options = {}) {
     if (status2.status !== "running") {
       return status2;
     }
-    await new Promise((resolve14) => setTimeout(resolve14, delayMs));
+    await new Promise((resolve15) => setTimeout(resolve15, delayMs));
     delayMs = Math.min(Math.floor(delayMs * 1.5), 2e3);
   }
   const status = await getTeamJobStatus(jobId);

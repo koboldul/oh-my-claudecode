@@ -196,7 +196,6 @@ async function processCodeSimplifierStop(data) {
   }
 
   return {
-    continue: false,
     decision: 'block',
     reason: buildMessage(files),
   };

@@ -20,7 +20,7 @@ import {
 import {
   warmCurrentProcessStartIdentitySyncCache,
 } from '../../platform/process-utils.js';
-import { RULES_INJECTOR_STORAGE } from './constants.js';
+import { getRulesInjectorStoragePath } from './constants.js';
 import type {
   InjectedRuleReservation,
   InjectedRulesData,
@@ -56,7 +56,7 @@ export function initializeRulesStorage(
 }
 
 function getStoragePath(sessionId: string): string {
-  return join(RULES_INJECTOR_STORAGE, `${sessionId}.json`);
+  return join(getRulesInjectorStoragePath(), `${sessionId}.json`);
 }
 
 function emptyState(sessionId: string): RulesState {

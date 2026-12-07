@@ -63,9 +63,9 @@ describe('Copilot-specific agent profiles', () => {
       expect(generated).not.toContain('subagent_type');
       expect(generated).not.toContain('model=haiku');
       expect(generated).not.toMatch(/\((?:haiku|sonnet|opus) tier\)/i);
-      if (/^disallowedTools:\s*(?:Write,\s*Edit|Edit,\s*Write)$/m.test(source)) {
+      expect(generated).not.toMatch(/^disallowedTools:/m);
+      if (/^disallowedTools:[^\r\n]*\b(?:Write|Edit)\b/m.test(source)) {
         expect(generated).toMatch(/^tools: \[execute, read, search, agent, web, todo\]$/m);
-        expect(generated).not.toMatch(/^disallowedTools:/m);
       }
     }
   });

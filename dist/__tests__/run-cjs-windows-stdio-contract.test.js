@@ -46,7 +46,7 @@ async function waitForDeath(pid, timeoutMs = 3000) {
 async function waitForFile(path, timeoutMs = 4000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-        if (existsSync(path))
+        if (existsSync(path) && readFileSync(path, 'utf8').trim().length > 0)
             return;
         await new Promise(resolve => setTimeout(resolve, 25));
     }

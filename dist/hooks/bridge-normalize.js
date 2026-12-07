@@ -286,6 +286,9 @@ function normalizeEventPayload(raw, host, hookType) {
     const userRequested = firstBooleanField(raw, hostFieldKeys(host, 'user_requested', 'userRequested'));
     const status = firstDefinedField(raw, ['status']);
     const eventKey = hookType.replace(/[^a-z]/gi, '').toLowerCase();
+    const toolUseId = eventKey === 'posttoolusefailure' && !hasOwn(raw, 'toolCalls')
+        ? firstStringField(raw, hostFieldKeys(host, 'tool_use_id', 'toolUseId', 'toolCallId'))
+        : undefined;
     const sessionEndReason = eventKey === 'sessionend'
         ? firstStringField(raw, ['reason'])
         : undefined;
@@ -316,6 +319,7 @@ function normalizeEventPayload(raw, host, hookType) {
         ...(timestamp !== undefined ? { timestamp } : {}),
         ...(message !== undefined ? { message } : {}),
         ...(parts !== undefined ? { parts } : {}),
+        ...(toolUseId !== undefined ? { toolUseId } : {}),
         ...(toolOutput !== undefined ? { toolOutput } : {}),
         ...(toolError !== undefined ? { toolError } : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -786,6 +790,7 @@ export function normalizeHookEnvelope(raw, hookType) {
     return {
         ...detected,
         hookType: canonicalHookType,
+        nativeHookType: inferHookType(raw),
         sessionId,
         directory,
         transcriptPath,

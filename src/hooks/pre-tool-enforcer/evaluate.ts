@@ -316,7 +316,10 @@ function isVertexProvider(snapshot: PreToolBatchSnapshot): boolean {
   return modelId.toLowerCase().startsWith('vertex_ai/');
 }
 
-function isNonClaudeProvider(snapshot: PreToolBatchSnapshot): boolean {
+function isNonClaudeProvider(
+  snapshot: PreToolBatchSnapshot,
+  requireConfiguredProxy = false,
+): boolean {
   if (isBedrockProvider(snapshot) || isVertexProvider(snapshot)) return true;
   const modelId =
     snapshot.modelRouting.claudeModel
@@ -341,7 +344,30 @@ function isNonClaudeProvider(snapshot: PreToolBatchSnapshot): boolean {
       model.toLowerCase().includes('claude')
       && !isProviderSpecificModelId(model),
   );
-  return snapshot.modelRouting.forceInherit && !hasNormalClaude;
+  const routing = snapshot.omcConfig.routing;
+  const forceInherit = requireConfiguredProxy
+    ? isRecord(routing) && routing.forceInherit === true
+    : snapshot.modelRouting.forceInherit;
+  return forceInherit && !hasNormalClaude;
+}
+
+function isAltProviderModelId(
+  modelId: string,
+  snapshot: PreToolBatchSnapshot,
+): boolean {
+  if (
+    isBedrockProvider(snapshot)
+    || isVertexProvider(snapshot)
+    || !isNonClaudeProvider(snapshot, true)
+  ) return false;
+  return (snapshot.environment.OMC_PROVIDER_MODEL_PREFIXES ?? '')
+    .split(',')
+    .map((prefix) => prefix.trim())
+    .filter(Boolean)
+    .some((prefix) => new RegExp(
+      `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[A-Za-z0-9][A-Za-z0-9._-]*(\\[\\d+[mk]\\])?$`,
+      'i',
+    ).test(modelId));
 }
 
 function resolveTierAliasToSafeModel(
@@ -483,6 +509,7 @@ export function evaluateModelRouting(
           && resolveTierAliasToSafeModel(toolModel, snapshot)
         )
         && !isSubagentSafeModelId(toolModel)
+        && !isAltProviderModelId(toolModel, snapshot)
       ) {
         const tier = isTierAlias(toolModel)
           ? toolModel.toUpperCase()
@@ -497,7 +524,10 @@ export function evaluateModelRouting(
             + `The model "${toolModel}" is not valid for this provider.`,
         };
       }
-    } else if (sessionHasLmSuffix) {
+    } else if (
+      sessionHasLmSuffix
+      && !isAltProviderModelId(sessionModel, snapshot)
+    ) {
       const tierAlias = normalizeToCcAlias(sessionModel) || 'sonnet';
       const resolvedSafe = resolveTierAliasToSafeModel(tierAlias, snapshot);
       const suggestion = resolvedSafe
@@ -526,6 +556,7 @@ export function evaluateModelRouting(
       if (
         definitionModel
         && !isSubagentSafeModelId(definitionModel)
+        && !isAltProviderModelId(definitionModel, snapshot)
         && !isTierAlias(definitionModel)
         && resolvedModel
       ) {
@@ -814,6 +845,11 @@ export function evaluateUltragoal(
   const mismatch = actualObjective
     ? `current Claude /goal appears unrelated: "${actual?.objective}".`
     : 'no active Claude /goal snapshot was visible to the hook.';
+  if (snapshot.environment.OMC_JEV_DENIAL_TEXTS?.trim() === '1') {
+    return `[ULTRAGOAL /GOAL REQUIRED] Active ultragoal state requires the matching Claude /goal before tools run; ${mismatch} `
+      + `Expected objective: ${expected || '<record one in ultragoal-state.json or .omc/ultragoal/goals.json>'}. `
+      + 'End this step without the call: end your turn with a line `BLOCKED: <reason, at least 20 characters>`.';
+  }
   return `[ULTRAGOAL /GOAL REQUIRED] Active ultragoal state requires the matching Claude /goal before tools run; ${mismatch} `
     + 'Activate /goal with the ultragoal objective, or set ALLOW_ULTRAGOAL_WITHOUT_GOAL=1 to bypass this guard intentionally. '
     + `Expected objective: ${expected || '<record one in ultragoal-state.json or .omc/ultragoal/goals.json>'}`;
@@ -1181,6 +1217,7 @@ function deniedCallPlan(
   reason: string,
   effects: readonly PreToolHookEffect[],
   nextLedger: VirtualForceDelegationLedger,
+  denialGuard: string,
   presentationKind: 'hook-deny' | 'raw-block' = 'hook-deny',
   mutation?: HookMutation,
   jevObservations?: PreToolJevObservations,
@@ -1204,6 +1241,7 @@ function deniedCallPlan(
     evaluation,
     legacyPresentation,
     nextForceDelegationLedger: nextLedger,
+    denialGuard,
     ...(jevObservations ? { jevObservations } : {}),
   };
 }
@@ -1256,6 +1294,7 @@ export function evaluatePreToolCall(
           + 'Do NOT substitute a similarly-named agent as a "closest match".',
         effects,
         ledger,
+        'skill-vs-agent',
       );
     }
   }
@@ -1284,6 +1323,7 @@ export function evaluatePreToolCall(
         readBudget.reason,
         effects,
         ledger,
+        'read-budget',
       );
     }
     if (readBudget?.decision === 'warn') {
@@ -1407,14 +1447,26 @@ export function evaluatePreToolCall(
     }
   }
 
-  const ultragoalReason = evaluateUltragoal(call, snapshot);
+  const ultragoalReason = snapshot.jevUltragoalExemptions?.includes(call.id)
+    ? undefined
+    : evaluateUltragoal(call, snapshot);
   if (ultragoalReason) {
-    return deniedCallPlan(call, ultragoalReason, effects, ledger);
+    return deniedCallPlan(
+      call,
+      ultragoalReason,
+      effects,
+      ledger,
+      ultragoalReason.includes('no active Claude /goal snapshot was visible')
+        ? 'ultragoal-goal-missing'
+        : 'ultragoal-goal',
+    );
   }
 
   const baseModelRouting = evaluateModelRouting(call, envelope, snapshot);
   if (baseModelRouting.denyReason) {
-    return deniedCallPlan(call, baseModelRouting.denyReason, effects, ledger);
+    return deniedCallPlan(
+      call, baseModelRouting.denyReason, effects, ledger, 'model-routing',
+    );
   }
   const modelRoutingObservation = modelRoutingJevObservation(
     call,
@@ -1483,6 +1535,7 @@ export function evaluatePreToolCall(
       forceDelegation.denyReason,
       effects,
       forceDelegation.nextLedger,
+      'force-delegation',
       'hook-deny',
       mutation,
       routingObservations,
@@ -1499,6 +1552,7 @@ export function evaluatePreToolCall(
       buildPreflightReason(snapshot),
       effects,
       forceDelegation.nextLedger,
+      'agent-heavy-preflight',
       'raw-block',
       mutation,
       routingObservations,

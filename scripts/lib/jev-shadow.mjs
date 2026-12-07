@@ -34,6 +34,7 @@ import {
   resolveJevTimeoutMs,
   rotateJevLog,
 } from "../jev-resolve.mjs";
+import { privatePathMask } from "./jev-private-paths.mjs";
 
 const SWEEP_THROTTLE_MS = 60 * 60 * 1000; // 1 hour
 const ACTIVE_RESOLVER_TIMEOUT_BUFFER_MS = 500;
@@ -179,10 +180,10 @@ function hookBreakerSettings() {
  * Keep the marker below the user's private state directory, not shared tmp.
  */
 function getSweepThrottleMarkerPath() {
-  const home = homedir();
-  const omcDir = join(home, ".omc");
-  const stateDir = join(omcDir, "state");
   try {
+    const home = homedir();
+    const omcDir = join(home, ".omc");
+    const stateDir = join(omcDir, "state");
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     for (const directory of [home, omcDir, stateDir]) {
       const stats = lstatSync(directory);
@@ -453,7 +454,7 @@ export function jevNoulOf(result, questionName) {
  * Fire-and-record one script-side judgment.
  * - Shadow mode: fire-and-forget, returns undefined immediately
  * - Active mode: waits (sync) for Jev answer, returns { mode, answer, answers, ... }
- *   (not while the opt-in shared breaker is open: then as in shadow mode)
+ *   (not while the opt-in shared breaker is open and covers the point: then as in shadow mode)
  *   (`answers` maps every question name to its answer; read multi-question
  *   points by name, never by position)
  * - Off mode: returns undefined
@@ -471,9 +472,12 @@ export function recordJevShadow({ point, state, questions, heuristic, heuristicD
   // it. While the breaker is open an active hook does not wait for that: the
   // resolver runs in the background as in shadow mode and the twin decides.
   const breakerSettings = hookBreakerSettings();
+  // A breaker of scope "low" (opt-in, OMC_JEV_BREAKER_TIMEOUT_LOW=1) holds back only
+  // low-priority points: for any other point the hook keeps its mode.
   const openBreaker = breakerSettings && jevBreaker.readBreaker(breakerSettings);
-  if (openBreaker) armOutageNotice(breakerSettings, openBreaker);
-  const spawnMode = openBreaker ? "shadow" : mode;
+  const heldBack = Boolean(openBreaker) && jevBreaker.breakerCovers(openBreaker, point);
+  if (heldBack) armOutageNotice(breakerSettings, openBreaker);
+  const spawnMode = heldBack ? "shadow" : mode;
 
   // Throttled best-effort sweep of stale temp directories (once per hour)
   // This cleans up leftovers from killed resolvers that couldn't clean themselves
@@ -688,7 +692,8 @@ export async function setJevHookContext(data) {
     delete context.request_id;
     if (context.cwd === undefined) {
       try {
-        context.cwd = process.cwd();
+        const cwd = process.cwd();
+        context.cwd = privatePathMask(process.env)?.(cwd) ?? cwd; // hidden as the input's own cwd is
       } catch {
         // No working directory: the field is left out.
       }

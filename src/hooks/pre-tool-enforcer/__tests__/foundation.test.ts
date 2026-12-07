@@ -1,5 +1,6 @@
 import {
   closeSync,
+  existsSync,
   ftruncateSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeHookEnvelope } from '../../bridge-normalize.js';
 import { reduceHookEvaluations } from '../../hook-runtime.js';
@@ -19,11 +20,19 @@ import type {
 } from '../../hook-protocol.js';
 import {
   commitPreToolEffects,
+  countJevPreToolDenial,
+  deliverJevHandoff,
   encodePreToolEnforcerOutput,
+  finishJevHandoff,
   finalizePreToolReduction,
   loadPreToolBatchSnapshot,
   planPreToolBatch,
+  prepareJevHandoff,
+  prepareJevPreToolGuards,
+  reserveJevPreToolPool,
+  settleJevHandoff,
 } from '../index.js';
+import type { JevPreToolModules } from '../jev-guards.js';
 import type {
   AdvisoryClaimDisposition,
   PreToolBatchSnapshot,
@@ -743,6 +752,51 @@ describe('transactional PreToolUse foundation', () => {
       prompt: 'Build the feature',
       effort: 'medium',
     });
+  });
+
+  it('accepts configured alternative-provider IDs from the frozen snapshot only', () => {
+    const base = makeSnapshot();
+    const snapshot = makeSnapshot({
+      environment: { OMC_PROVIDER_MODEL_PREFIXES: 'other-, Acme.' },
+      modelRouting: {
+        ...base.modelRouting,
+        forceInherit: true,
+        anthropicBaseUrl: 'https://proxy.example',
+        anthropicModel: 'acme.large[1m]',
+        agentDefinitionModels: { executor: 'acme.large[1m]' },
+        tierEnvironment: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'acme.large[1m]' },
+      },
+    });
+    const call = (model?: string, current = snapshot) =>
+      planPreToolBatch(claudeEnvelope('Agent', {
+        subagent_type: 'executor',
+        ...(model ? { model } : {}),
+      }), current).evaluations[0];
+
+    expect(call('ACME.small[200K]').decision).not.toBe('deny');
+    expect(call().decision).not.toBe('deny');
+    expect(call('acmeXsmall[1m]').decision).toBe('deny');
+    expect(call('claude-sonnet-5[1m]').decision).toBe('deny');
+    expect(call('acme.small[1m]', {
+      ...snapshot,
+      environment: {},
+    }).decision).toBe('deny');
+    expect(call('acme.small[1m]', {
+      ...snapshot,
+      modelRouting: { ...snapshot.modelRouting, useBedrock: true },
+    }).decision).toBe('deny');
+    expect(call('acme.small[1m]', {
+      ...snapshot,
+      modelRouting: { ...snapshot.modelRouting, useVertex: true },
+    }).decision).toBe('deny');
+    expect(call('acme.small[1m]', {
+      ...snapshot,
+      modelRouting: {
+        ...snapshot.modelRouting,
+        anthropicBaseUrl: '',
+        anthropicModel: 'claude-sonnet-5',
+      },
+    }).decision).toBe('deny');
   });
 
   it('does not apply Claude Jev marker or effort overrides to Copilot calls', () => {
@@ -1776,4 +1830,364 @@ describe('Claude legacy output goldens', () => {
         .toEqual(expected);
     },
   );
+});
+
+describe('Jev pre-tool guard integration', () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'pretool-jev-'));
+    vi.stubEnv('OMC_STATE_DIR', join(directory, 'state-root'));
+    mkdirSync(join(directory, 'state-root', 'non-git', 'state'), { recursive: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  function handoffEnvelope(
+    size: number,
+    input: Record<string, unknown> = { file_path: 'HANDOFF.md', content: 'brief' },
+  ): CanonicalHookEnvelope {
+    const transcript = join(directory, 'session-1.jsonl');
+    writeFileSync(transcript, 'x'.repeat(size));
+    return normalizeHookEnvelope({
+      hook_event_name: 'PreToolUse',
+      session_id: 'session-1',
+      cwd: directory,
+      transcript_path: transcript,
+      tool_use_id: 'handoff-call',
+      tool_name: 'Write',
+      tool_input: input,
+    }, 'pre-tool-use');
+  }
+
+  function handoffSnapshot(
+    overrides: Partial<PreToolBatchSnapshot> = {},
+  ): PreToolBatchSnapshot {
+    const omcRoot = join(directory, 'state-root', 'non-git');
+    return makeSnapshot({
+      directory,
+      omcRoot,
+      stateDir: join(omcRoot, 'state'),
+      ...overrides,
+    });
+  }
+
+  function activeUltragoal(): PreToolBatchSnapshot['ultragoal'] {
+    return {
+      state: { active: true, started_at: new Date(NOW_MS).toISOString() },
+      plan: null,
+      expectedObjective: 'the active objective',
+      terminal: false,
+    };
+  }
+
+  it('reserves an accepted native batch atomically and rolls back an earlier slot on refusal', () => {
+    const envelope = copilotEnvelope([
+      {
+        id: 'agent-a',
+        name: 'agent',
+        args: { agent_type: 'oh-my-claudecode:executor', model: 'gpt-6.1-sol', reasoning_effort: 'max' },
+      },
+      {
+        id: 'agent-b',
+        name: 'agent',
+        args: { agent_type: 'oh-my-claudecode:verifier', model: 'gpt-6.1-sol', reasoning_effort: 'max' },
+      },
+    ]);
+    const poolDir = join(directory, 'pool');
+    mkdirSync(join(poolDir, 'pool-agents'), { recursive: true });
+    const lockBudgets: number[] = [];
+    const reserveAgent = vi.fn((options: Record<string, unknown>) => {
+      if (options.toolUseId === 'agent-a') {
+        writeFileSync(join(poolDir, 'pool-agents', 'agent-a.json'), '{}');
+        return { ok: true, file: 'agent-a.json', alive: 0, occupied: 0, limit: 1 };
+      }
+      return { ok: false, file: null, alive: 0, occupied: 1, limit: 1 };
+    });
+    const modules: JevPreToolModules = {
+      pool: {
+        poolDir: () => poolDir,
+        agentLimit: () => 1,
+        readPoolState: () => ({ alive: [], pending: [] }),
+        writePoolRow: () => {},
+        refusalText: (occupied, limit) => `full (${occupied}/${limit})`,
+        reserveAgent,
+      },
+      lock: {
+        acquireStateFileLockAtPathSync: () => ({}),
+        releaseStateFileLockSync: () => true,
+        atomicWriteFileSync: writeFileSync,
+        withStateFileLockAtPathSync: (_path, callback, _exclusive, _attempts, _busy, probeMs, timeoutMs) => {
+          expect(probeMs).toBe(timeoutMs);
+          lockBudgets.push(timeoutMs);
+          callback();
+          return { acquired: true };
+        },
+      },
+    };
+    const snapshot = handoffSnapshot();
+    const state = prepareJevPreToolGuards(envelope, snapshot, modules);
+    const { plan, reduction } = reducePlan(envelope, snapshot);
+    expect(reduction.decision).toBe('pass');
+
+    const denied = reduceHookEvaluations(envelope, plan.evaluations.map((evaluation) => ({
+      ...evaluation,
+      ...(evaluation.callId === 'agent-b' ? { decision: 'deny', reason: 'another guard' } : {}),
+    })));
+    expect(reserveJevPreToolPool(state, denied)).toBeNull();
+    expect(reserveAgent).not.toHaveBeenCalled();
+
+    expect(reserveJevPreToolPool(state, reduction, process.hrtime.bigint() - 1n)).toBeNull();
+    expect(reserveAgent).not.toHaveBeenCalled();
+    expect(lockBudgets).toEqual([]);
+    const refusal = reserveJevPreToolPool(state, reduction, process.hrtime.bigint() + 400_000_000n);
+    expect(lockBudgets).toHaveLength(1);
+    expect(lockBudgets[0]).toBeGreaterThan(0);
+    expect(lockBudgets[0]).toBeLessThanOrEqual(400);
+    expect(refusal).toEqual({ callId: 'agent-b', reason: '[AGENT POOL] full (1/1)' });
+    if (!refusal) throw new Error('Expected the second reservation to be refused.');
+    expect(reserveAgent).toHaveBeenCalledTimes(2);
+    expect(existsSync(join(poolDir, 'pool-agents', 'agent-a.json'))).toBe(false);
+    expect(state.reservations).toEqual([]);
+    const final = reduceHookEvaluations(envelope, plan.evaluations.map((evaluation) => ({
+      ...evaluation,
+      ...(evaluation.callId === refusal.callId ? { decision: 'deny', reason: refusal.reason } : {}),
+    })));
+    expect(final.callDecisions).toContainEqual(expect.objectContaining({
+      callId: 'agent-b', decision: 'deny', reason: '[AGENT POOL] full (1/1)',
+    }));
+  });
+
+  it('releases only the counter-eligible goal guard and retains the native call ID', () => {
+    const envelope = copilotEnvelope([
+      { id: 'call-a', name: 'view', args: { path: 'a' } },
+      { id: 'call-b', name: 'view', args: { path: 'b' } },
+    ]);
+    const registerDenial = vi.fn(() => ({
+      key: 'denial-key', n: 3, release: true, text: 'counter guidance',
+    }));
+    const state = prepareJevPreToolGuards(envelope, handoffSnapshot(), {
+      denial: {
+        denialStateFileName: () => 'denials.json',
+        denialMarker: (key, count) => `${key}:${count}`,
+        registerDenial,
+      },
+    });
+
+    expect(countJevPreToolDenial(state, envelope.toolCalls[0], 'ultragoal-goal', 'mismatch')).toBeNull();
+    expect(countJevPreToolDenial(state, envelope.toolCalls[1], 'ultragoal-goal-missing', 'missing'))
+      .toContain('missing');
+    expect(registerDenial).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      guard: 'ultragoal-goal',
+      call: expect.objectContaining({ toolUseId: 'call-a' }),
+    }));
+    expect(registerDenial).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      guard: 'ultragoal-goal-missing',
+      call: expect.objectContaining({ toolUseId: 'call-b' }),
+    }));
+  });
+
+  it('registers only accepted handoff writes and consumes only rendered warnings', () => {
+    const envelope = handoffEnvelope(10);
+    const deliver = vi.fn();
+    const registered: string[] = [];
+    const before = vi.fn((options: Record<string, unknown>) => {
+      const data = options.data as { tool_input: Record<string, unknown> };
+      if (typeof data.tool_input.file_path === 'string') registered.push(data.tool_input.file_path);
+      return { output: null, context: '[OMC HANDOFF] warning', deliver };
+    });
+    const modules: JevPreToolModules = {
+      handoff: {
+        HANDOFF_BLOCK_BYTES: 100,
+        handoffWarnBytes: () => 5,
+        isHandoffFileName: (path) => basename(path) === 'HANDOFF.md',
+        handoffBeforeGuard: before,
+        overrideUltragoalDenial: () => null,
+      },
+    };
+    const deniedSnapshot = handoffSnapshot({
+      forceDelegation: {
+        enforce: true,
+        rules: [{ pattern: 'Write', threshold: { count: 1 } }],
+      },
+    });
+    const deniedState = prepareJevPreToolGuards(envelope, deniedSnapshot, modules);
+    prepareJevHandoff(deniedState, planPreToolBatch(envelope, deniedSnapshot));
+    deliverJevHandoff(deniedState, '[OMC HANDOFF] warning');
+    expect(registered).toEqual([]);
+    expect(deliver).not.toHaveBeenCalled();
+
+    const snapshot = handoffSnapshot();
+    const state = prepareJevPreToolGuards(envelope, snapshot, modules);
+    prepareJevHandoff(state, planPreToolBatch(envelope, snapshot));
+    expect(registered).toEqual([]);
+    deliverJevHandoff(state, 'different visible context');
+    expect(registered).toEqual([resolve(directory, 'HANDOFF.md')]);
+    expect(deliver).not.toHaveBeenCalled();
+    deliverJevHandoff({ ...state, handoffWrites: [] }, '[OMC HANDOFF] warning');
+    expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it('defers overflow admission until acceptance and restores state when output fails', () => {
+    const envelope = handoffEnvelope(101);
+    const snapshot = handoffSnapshot({ ultragoal: activeUltragoal() });
+    const release = vi.fn(() => true);
+    const lockBudgets: number[] = [];
+    const lockDeadlines: Array<bigint | undefined> = [];
+    const admit = vi.fn((options: Record<string, unknown>) => {
+      writeFileSync(String(options.handoffFile), 'after admission');
+      return { hookSpecificOutput: {} };
+    });
+    const modules: JevPreToolModules = {
+      handoff: {
+        HANDOFF_BLOCK_BYTES: 100,
+        handoffWarnBytes: () => 5,
+        isHandoffFileName: () => true,
+        handoffBeforeGuard: () => ({ output: null, context: '' }),
+        overrideUltragoalDenial: admit,
+      },
+      lock: {
+        acquireStateFileLockAtPathSync: (_path, _attempts, _exclusive, _bypass, _busy, probeMs, timeoutMs, testHooks, selfProbeHint, absoluteDeadlineNs) => {
+          expect(probeMs).toBe(timeoutMs);
+          expect(testHooks).toBeUndefined();
+          expect(selfProbeHint).toBe('short-sync-self');
+          lockBudgets.push(timeoutMs);
+          lockDeadlines.push(absoluteDeadlineNs);
+          return {};
+        },
+        releaseStateFileLockSync: release,
+        atomicWriteFileSync: writeFileSync,
+        withStateFileLockAtPathSync: (_path, callback) => {
+          callback();
+          return { acquired: true };
+        },
+      },
+    };
+    const state = prepareJevPreToolGuards(envelope, snapshot, modules);
+    prepareJevHandoff(state, planPreToolBatch(envelope, snapshot));
+    expect(state.exemptions).toEqual(['handoff-call']);
+    expect(state.handoffPath).toBe(join(snapshot.stateDir, 'sessions', 'session-1', 'handoff.json'));
+    mkdirSync(dirname(state.handoffPath), { recursive: true });
+    writeFileSync(state.handoffPath, 'before admission');
+    const allowed = reducePlan(envelope, {
+      ...snapshot, jevUltragoalExemptions: state.exemptions,
+    });
+    expect(allowed.reduction.decision).toBe('pass');
+    const rejected = reduceHookEvaluations(envelope, allowed.plan.evaluations.map((evaluation) => ({
+      ...evaluation, decision: 'deny', reason: 'another guard',
+    })));
+    expect(settleJevHandoff(state, rejected)).toBeNull();
+    expect(admit).not.toHaveBeenCalled();
+    expect(readFileSync(state.handoffPath, 'utf8')).toBe('before admission');
+
+    prepareJevHandoff(state, planPreToolBatch(envelope, snapshot));
+    expect(settleJevHandoff(state, allowed.reduction, process.hrtime.bigint() - 1n)).toEqual({
+      callId: 'handoff-call',
+      reason: '[OMC HANDOFF] Handoff admission is busy; retry this call.',
+    });
+    expect(lockBudgets).toEqual([]);
+    expect(admit).not.toHaveBeenCalled();
+    prepareJevHandoff(state, planPreToolBatch(envelope, snapshot));
+    const deadline = process.hrtime.bigint() + 400_000_000n;
+    expect(settleJevHandoff(state, allowed.reduction, deadline)).toBeNull();
+    expect(lockBudgets).toHaveLength(1);
+    expect(lockDeadlines).toEqual([deadline]);
+    expect(lockBudgets[0]).toBeGreaterThan(0);
+    expect(lockBudgets[0]).toBeLessThanOrEqual(400);
+    expect(readFileSync(state.handoffPath, 'utf8')).toBe('after admission');
+    finishJevHandoff(state, false);
+    expect(readFileSync(state.handoffPath, 'utf8')).toBe('before admission');
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('rejects ambiguous or batched overflow inputs rather than admitting partial work', () => {
+    const envelope = handoffEnvelope(101, {
+      file_path: 'HANDOFF.md',
+      path: 'other.md',
+      content: 'brief',
+    });
+    const snapshot = handoffSnapshot({ ultragoal: activeUltragoal() });
+    const modules: JevPreToolModules = {
+      handoff: {
+        HANDOFF_BLOCK_BYTES: 100,
+        handoffWarnBytes: () => 5,
+        isHandoffFileName: () => true,
+        handoffBeforeGuard: () => ({ output: null, context: '' }),
+        overrideUltragoalDenial: () => ({ hookSpecificOutput: {} }),
+      },
+    };
+    const ambiguous = prepareJevPreToolGuards(envelope, snapshot, modules);
+    prepareJevHandoff(ambiguous, planPreToolBatch(envelope, snapshot));
+    expect(ambiguous.denials.get('handoff-call')?.reason).toContain('one unambiguous tool input');
+    expect(ambiguous.exemptions).toEqual([]);
+
+    const batch = normalizeHookEnvelope({
+      sessionId: 'session-1',
+      cwd: directory,
+      transcriptPath: join(directory, 'session-1.jsonl'),
+      toolCalls: [
+        { id: 'write-call', name: 'create', args: JSON.stringify({ path: 'HANDOFF.md' }) },
+        { id: 'read-call', name: 'view', args: JSON.stringify({ path: 'README.md' }) },
+      ],
+    }, 'pre-tool-use');
+    const batched = prepareJevPreToolGuards(batch, snapshot, modules);
+    prepareJevHandoff(batched, planPreToolBatch(batch, snapshot));
+    expect(batched.denials.get('write-call')?.reason).toContain('each call separately');
+    expect(batched.pendingHandoff).toBeUndefined();
+  });
+
+  it('keeps additional context and mutations host-native and uses external denial reasons', () => {
+    const native = copilotEnvelope([{
+      id: 'native-agent',
+      name: 'agent',
+      args: { agent_type: 'oh-my-claudecode:executor' },
+    }]);
+    const nativePlan = reducePlan(native, makeSnapshot());
+    const nativeOutput = encodePreToolEnforcerOutput(native, finalizePreToolReduction(
+      nativePlan.plan, nativePlan.reduction, commitReport('accepted'), ['handoff context'],
+    ));
+    expect(nativeOutput).toMatchObject({
+      additionalContext: 'handoff context',
+      modifiedArgs: {
+        agent_type: 'oh-my-claudecode:executor',
+        model: 'gpt-5.6-sol',
+        reasoning_effort: 'max',
+      },
+    });
+    expect(nativeOutput.hookSpecificOutput).toBeUndefined();
+
+    const claude = claudeEnvelope('Task', { subagent_type: 'general-purpose' });
+    const modelRouting = {
+      ...makeSnapshot().modelRouting,
+      configuredAgentModels: { 'general-purpose': 'sonnet' },
+    };
+    const claudePlan = reducePlan(claude, makeSnapshot({ modelRouting }));
+    const claudeOutput = encodePreToolEnforcerOutput(claude, finalizePreToolReduction(
+      claudePlan.plan, claudePlan.reduction, commitReport('accepted'), ['handoff context'],
+    ));
+    expect(claudeOutput).toMatchObject({
+      hookSpecificOutput: {
+        additionalContext: 'handoff context',
+        updatedInput: { subagent_type: 'general-purpose', model: 'sonnet' },
+      },
+    });
+
+    const blockedPlan = reducePlan(claude, makeSnapshot({
+      transcript: { tail: '', contextPercent: 80, contextThreshold: 72 },
+    }));
+    expect(blockedPlan.plan.legacyPresentations[0].kind).toBe('raw-block');
+    const denied = reduceHookEvaluations(claude, blockedPlan.plan.evaluations.map((evaluation) => ({
+      ...evaluation, decision: 'deny', reason: '[AGENT POOL] full',
+    })));
+    const deniedOutput = encodePreToolEnforcerOutput(claude, finalizePreToolReduction(
+      blockedPlan.plan, denied, commitReport('rejected'), ['handoff context'],
+    ));
+    expect(deniedOutput).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: '[AGENT POOL] full' },
+    });
+    expect(deniedOutput.decision).toBeUndefined();
+  });
 });

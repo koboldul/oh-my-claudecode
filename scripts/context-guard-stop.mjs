@@ -255,7 +255,6 @@ async function processContextGuardStop(data) {
     incrementBlockCount(sessionId);
 
     return {
-      continue: false,
       decision: 'block',
       reason: buildStopRecoveryAdvice(pct, blockCount + 1),
     };

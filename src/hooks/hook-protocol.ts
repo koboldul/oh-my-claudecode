@@ -169,6 +169,7 @@ export interface CanonicalHookEventPayload {
   timestamp?: number;
   message?: unknown;
   parts?: readonly unknown[];
+  toolUseId?: string;
   toolOutput?: unknown;
   toolError?: unknown;
   contextWindow?: unknown;
@@ -201,6 +202,7 @@ export interface CanonicalHookEnvelope {
   host: HookHost;
   contract: HookContract;
   hookType: HookType;
+  nativeHookType?: HookType;
   sessionId?: string;
   directory?: string;
   transcriptPath?: string;

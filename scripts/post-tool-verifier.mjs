@@ -1276,7 +1276,7 @@ async function processPostToolUse(data) {
         typeof data.prompt === 'string' && data.prompt.trim().length > 0
           ? data.prompt
           : 'Ralph loop activated via Skill tool';
-      initializeRalphStateForSkill(
+      await initializeRalphStateForSkill(
         directory,
         omcRoot,
         sessionId,

@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import {
   dmtfCreationDateToTicks,
   getProcessStartIdentitySync,
   parseWindowsProcessStartIdentity,
   terminateOwnedProcessGroup,
 } from '../process-utils.js';
+
+const nativeRequire = createRequire(import.meta.url);
+const identityPath = nativeRequire.resolve('../../../scripts/lib/process-identity.cjs');
+const nativeChildProcess = nativeRequire('node:child_process') as typeof import('node:child_process');
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -17,6 +23,7 @@ afterEach(() => {
   vi.doUnmock('node:child_process');
   vi.restoreAllMocks();
   vi.resetModules();
+  delete nativeRequire.cache[identityPath];
 });
 
 it('pins the Darwin identity probe locale despite an inherited non-English locale', () => {
@@ -146,6 +153,7 @@ describe('Windows cross-domain process identity authority', () => {
       throw new Error('test Windows identity is invalid');
     }
     const exactTicks = BigInt(converted.slice('ticks:'.length)) + 7n;
+    delete nativeRequire.cache[identityPath];
     const outcomes: Array<string | Error> = [
       exactTicks.toString(),
       exactTicks.toString(),
@@ -158,12 +166,17 @@ describe('Windows cross-domain process identity authority', () => {
         throw new TypeError('execFile callback missing');
       }
       const outcome = outcomes.shift();
+      const child = Object.assign(new EventEmitter(), { pid: 4321 });
       queueMicrotask(() => {
         if (outcome instanceof Error) callback(outcome, '', '');
         else callback(null, `${outcome ?? ''}\n`, '');
+        child.emit('close', outcome instanceof Error ? 1 : 0);
       });
-      return { pid: 4321 };
+      return child;
     });
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(
+      execFile as unknown as typeof nativeChildProcess.execFile,
+    );
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
@@ -208,6 +221,8 @@ describe('Windows cross-domain process identity authority', () => {
     }
     expect(execFile).toHaveBeenCalledTimes(callsBeforeMalformed);
 
+    delete nativeRequire.cache[identityPath];
+    outcomes.length = 0;
     outcomes.push(
       Object.assign(new Error('pwsh unavailable'), { code: 'ENOENT' }),
       Object.assign(new Error('powershell unavailable'), { code: 'ENOENT' }),

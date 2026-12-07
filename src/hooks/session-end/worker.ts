@@ -18,6 +18,7 @@ export interface SessionEndWorkerPayload {
   directory: string;
   sessionId: string;
   processStartIdentity?: string;
+  yieldEventLoop?: () => Promise<void>;
 }
 
 /** Durable OpenClaw routing is supplied from the manifest to the action runner, never from worker ambient state. */
@@ -161,11 +162,13 @@ async function releaseOwnedJob(
 }
 
 export async function processSessionEndWorker(payload: SessionEndWorkerPayload): Promise<void> {
+  const yieldLoop = payload.yieldEventLoop;
   const deadlineAt = Date.now() + MAX_WORKER_MS; const nonce = randomUUID(); const identity = payload.processStartIdentity ?? await getProcessStartIdentity(process.pid, Math.min(deadlineAt, Date.now() + WORKER_IDENTITY_BUDGET_MS));
   if (!identity) return;
   let claimed = claimSessionEndJob(payload.directory, payload.sessionId, nonce, identity, deadlineAt);
   if (!claimed) { await reapIfProvenStale(payload, deadlineAt); claimed = claimSessionEndJob(payload.directory, payload.sessionId, nonce, identity, deadlineAt); }
   if (!claimed || !claimed.owner) { retryAfterBoundedRunners(payload, readSessionEndJob(payload.directory, payload.sessionId)); return; }
+  if (yieldLoop) await yieldLoop();
   let admitted = readSessionEndJob(payload.directory, payload.sessionId);
   const graceExpired = admitted ? Date.now() >= Date.parse(admitted.producerGraceExpiresAt) : false;
   if (admitted && graceExpired) {
@@ -190,6 +193,7 @@ export async function processSessionEndWorker(payload: SessionEndWorkerPayload):
   try {
     for (const name of Object.keys(claimed.actions) as SessionEndActionName[]) {
       if (Date.now() >= deadlineAt) { exitReason = 'run-deadline-reached'; break; }
+      if (yieldLoop) await yieldLoop();
       const before = readSessionEndJob(payload.directory, payload.sessionId);
       if (!before || before.owner?.nonce !== nonce) { exitReason = before ? 'ownership-lost' : 'manifest-unreadable'; break; }
       if (!producerReady && (name !== 'foreground-cleanup' || !graceExpired || before.producers.core.state !== 'prepared')) continue;
@@ -197,17 +201,20 @@ export async function processSessionEndWorker(payload: SessionEndWorkerPayload):
       const owned = claimSessionEndAction(payload.directory, payload.sessionId, nonce, name, deadlineAt);
       const action = owned?.actions[name];
       if (!owned || !action || action.status !== 'claimed' || !action.runner) continue;
+      if (yieldLoop) await yieldLoop();
       const renewed = renewSessionEndLease(payload.directory, payload.sessionId, nonce, generation, deadlineAt);
       if (!renewed?.owner) { exitReason = 'lease-renew-failed-before-action'; break; }
       generation = renewed.owner.leaseGeneration;
+      if (yieldLoop) await yieldLoop();
       if (!markSessionEndActionRunner(payload.directory, payload.sessionId, nonce, name, action.runner.runnerNonce, 'started')) { exitReason = `runner-start-rejected-${name}`; break; }
+      if (yieldLoop) await yieldLoop();
       const stopWatchdog = armSessionEndActionWatchdog({ directory: payload.directory, jobId: owned.jobId, action: name, attempt: action.attempts, runnerNonce: action.runner.runnerNonce, deadlineAt: Math.min(deadlineAt, Date.now() + action.budgetMs) });
       const actionDeadline = Math.min(deadlineAt, Date.now() + action.budgetMs);
       let leaseLost = false;
       const heartbeatTimer = setInterval(() => { const renewedLease = renewSessionEndLease(payload.directory, payload.sessionId, nonce, generation, deadlineAt); if (!renewedLease?.owner) leaseLost = true; else generation = renewedLease.owner.leaseGeneration; }, 250);
       heartbeatTimer.unref();
       const authority: SessionEndActionAuthority = { jobId: owned.jobId, actionName: name, attempt: action.attempts, ownerNonce: nonce, runnerNonce: action.runner.runnerNonce };
-      const result = await runSessionEndAction({ directory: payload.directory, sessionId: payload.sessionId, job: owned, actionName: name, action, ownerNonce: nonce, runnerNonce: action.runner.runnerNonce, deadlineAt: actionDeadline }, () => executeSessionEndAction(name, payload, actionDeadline, authority));
+      const result = await runSessionEndAction({ directory: payload.directory, sessionId: payload.sessionId, job: owned, actionName: name, action, ownerNonce: nonce, runnerNonce: action.runner.runnerNonce, deadlineAt: actionDeadline, yieldEventLoop: yieldLoop }, () => executeSessionEndAction(name, payload, actionDeadline, authority));
       clearInterval(heartbeatTimer);
       stopWatchdog();
       pendingActionResult = {
@@ -243,6 +250,7 @@ export async function reconcileSessionEndJobsInProcess(
   directory: string,
   sessionIds?: readonly string[],
   processStartIdentity?: string,
+  yieldEventLoop?: () => Promise<void>,
 ): Promise<void> {
   const tickets = sessionIds
     ? [...sessionIds].slice(0, 4).map(sessionId => ({ sessionId, nonce: '' }))
@@ -253,6 +261,7 @@ export async function reconcileSessionEndJobsInProcess(
         directory,
         sessionId: ticket.sessionId,
         processStartIdentity,
+        yieldEventLoop,
       });
     } finally {
       if (ticket.nonce) {

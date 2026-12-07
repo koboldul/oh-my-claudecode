@@ -3,7 +3,7 @@ import { boundHookContexts } from '../hook-runtime.js';
 function accepted(reduction) {
     return reduction.decision === 'pass' || reduction.decision === 'allow';
 }
-function finalizedContexts(plan, reduction, commitReport) {
+function finalizedContexts(plan, reduction, commitReport, extraContexts) {
     const advisoryMessages = plan.calls.flatMap((call) => {
         const candidate = call.advisoryCandidate;
         if (!candidate)
@@ -12,6 +12,7 @@ function finalizedContexts(plan, reduction, commitReport) {
         return claim === 'throttled' ? [] : [candidate.message];
     });
     return boundHookContexts([
+        ...extraContexts,
         ...reduction.contexts,
         ...advisoryMessages,
     ]);
@@ -43,7 +44,8 @@ function finalizeLegacyPresentation(plan, reduction, commitReport) {
         ? plan.legacyPresentations[0]
         : undefined;
     if (!accepted(reduction)) {
-        if (solePresentation?.kind === 'raw-block') {
+        if (solePresentation?.kind === 'raw-block'
+            && reduction.reason?.startsWith(solePresentation.reason)) {
             return {
                 ...solePresentation,
                 reason: reduction.reason || solePresentation.reason,
@@ -72,9 +74,9 @@ function finalizeLegacyPresentation(plan, reduction, commitReport) {
  * Add post-commit advisory context and choose the Claude-only compatibility
  * presentation without mutating the canonical reduction.
  */
-export function finalizePreToolReduction(plan, reduction, commitReport) {
+export function finalizePreToolReduction(plan, reduction, commitReport, extraContexts = []) {
     const contexts = accepted(reduction)
-        ? finalizedContexts(plan, reduction, commitReport)
+        ? finalizedContexts(plan, reduction, commitReport, extraContexts)
         : [...reduction.contexts];
     const finalizedReduction = {
         ...reduction,
@@ -83,11 +85,31 @@ export function finalizePreToolReduction(plan, reduction, commitReport) {
             ? { context: contexts.join('\n\n') }
             : { context: undefined }),
     };
+    let legacyPresentation = plan.envelope.host === 'claude'
+        ? finalizeLegacyPresentation(plan, finalizedReduction, commitReport)
+        : undefined;
+    if (accepted(reduction) && legacyPresentation && extraContexts.length > 0) {
+        const existing = legacyPresentation.kind === 'context'
+            ? legacyPresentation.context : '';
+        const context = boundHookContexts([
+            ...extraContexts.filter((item) => !existing.includes(item)),
+            existing,
+        ]).join('\n\n');
+        const updatedInput = legacyPresentation.kind === 'context'
+            || legacyPresentation.kind === 'suppressed-with-mutation'
+            ? legacyPresentation.updatedInput : undefined;
+        if (context) {
+            legacyPresentation = {
+                kind: 'context',
+                callId: legacyPresentation.callId,
+                context,
+                ...(updatedInput ? { updatedInput } : {}),
+            };
+        }
+    }
     return {
         reduction: finalizedReduction,
-        legacyPresentation: plan.envelope.host === 'claude'
-            ? finalizeLegacyPresentation(plan, finalizedReduction, commitReport)
-            : undefined,
+        legacyPresentation,
         commitReport,
     };
 }

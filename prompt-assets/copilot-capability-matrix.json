@@ -482,6 +482,19 @@
       "transformations": []
     },
     {
+      "id": "reframe",
+      "source": "skills/reframe/SKILL.md",
+      "output": "skills-copilot/reframe/SKILL.md",
+      "intendedOutcome": "Reframe a description with verified expert terms and concepts from neighboring fields.",
+      "claudeMechanism": "Canonical Claude skill prompt.",
+      "copilotMechanism": "Generated canonical prompt with declared host transforms.",
+      "automatedEvidence": "generator drift, manifest routing, package surface",
+      "liveEvidenceRequired": false,
+      "aliases": [],
+      "bodyStrategy": "canonical",
+      "transformations": []
+    },
+    {
       "id": "release",
       "source": "skills/release/SKILL.md",
       "output": "skills-copilot/release/SKILL.md",

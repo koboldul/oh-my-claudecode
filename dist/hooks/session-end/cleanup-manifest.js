@@ -669,10 +669,14 @@ export function claimSessionEndDiscoveryTickets(directory, limit = 4, leaseMs = 
         const file = discoveryPath(directory);
         if (!fs.existsSync(file))
             return [];
+        const snapshot = readIndex(file);
+        if (snapshot.tickets.every(ticket => Boolean(ticket.acknowledgedAt)))
+            return [];
         const claimed = withLock(file, () => {
             const index = readIndex(file);
             const now = Date.now();
             const claimed = [];
+            let mutated = false;
             for (let offset = 0; offset < index.tickets.length && claimed.length < Math.max(0, limit); offset++) {
                 const ticket = index.tickets[(index.cursor + offset) % index.tickets.length];
                 if (ticket.acknowledgedAt)
@@ -682,6 +686,7 @@ export function claimSessionEndDiscoveryTickets(directory, limit = 4, leaseMs = 
                     ticket.acknowledgedAt = nowIso();
                     ticket.claimNonce = undefined;
                     ticket.leaseExpiresAt = undefined;
+                    mutated = true;
                     continue;
                 }
                 const leased = ticket.leaseExpiresAt && Date.parse(ticket.leaseExpiresAt) > now;
@@ -691,9 +696,12 @@ export function claimSessionEndDiscoveryTickets(directory, limit = 4, leaseMs = 
                 ticket.claimNonce = nonce;
                 ticket.leaseExpiresAt = new Date(now + leaseMs).toISOString();
                 claimed.push({ sessionId: ticket.sessionId, nonce });
+                mutated = true;
             }
-            index.cursor = index.tickets.length ? (index.cursor + Math.max(1, claimed.length)) % index.tickets.length : 0;
-            atomicWriteJsonSync(file, index);
+            if (mutated) {
+                index.cursor = index.tickets.length ? (index.cursor + Math.max(1, claimed.length)) % index.tickets.length : 0;
+                atomicWriteJsonSync(file, index);
+            }
             return claimed;
         });
         return claimed;

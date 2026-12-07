@@ -12,6 +12,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { createRequire } from 'node:module';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -36,6 +37,10 @@ const NONCE = {
   crashed: randomUUID(),
   released: randomUUID(),
 };
+const ownerProbeCases: ReadonlyArray<readonly [string, { row?: boolean; artifact?: boolean }]> = [
+  ['row owner', { artifact: false }],
+  ['owner file', { row: false }],
+];
 
 afterAll(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
@@ -84,13 +89,50 @@ function writeLockFree(): boolean {
   }
 }
 
-function hooks(ownerIdentity: () => string, onProbe: () => void = () => {}) {
+function hooks(ownerIdentity: () => string, onProbe: () => void = () => {}, onSelf: () => void = () => {}) {
   return {
     nowMs: () => Date.now(),
     processStartIdentity: (pid: number) => {
-      if (pid === process.pid) return SELF_IDENTITY;
+      if (pid === process.pid) {
+        onSelf();
+        return SELF_IDENTITY;
+      }
       onProbe();
       return ownerIdentity();
+    },
+  };
+}
+
+function observeDatabaseExec(onExecuted: (sql: string) => void = () => {}) {
+  const statements: string[] = [];
+  const spies: Array<{ mockRestore(): unknown }> = [];
+  const observe = (prototype: { exec(sql: string): unknown }) => {
+    const exec = prototype.exec;
+    spies.push(vi.spyOn(prototype, 'exec').mockImplementation(function (this: typeof prototype, sql: string) {
+      statements.push(sql);
+      const result = exec.call(this, sql);
+      onExecuted(sql);
+      return result;
+    }));
+  };
+  observe(Database.prototype);
+  let observedCore = false;
+  return {
+    statements,
+    afterDatabaseOpen() {
+      if (observedCore || process.platform !== 'win32' || Number(process.versions.node.split('.')[0]) < 26) return;
+      observedCore = true;
+      // The self hook runs after the real open, so observing never preloads its driver.
+      try {
+        const sqlite: typeof import('node:sqlite') = createRequire(import.meta.url)('node:sqlite');
+        if (typeof sqlite.DatabaseSync?.prototype.exec === 'function') observe(sqlite.DatabaseSync.prototype);
+      } catch (error) {
+        if (!error || typeof error !== 'object' || !('code' in error)
+          || !['ERR_UNKNOWN_BUILTIN_MODULE', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(String(error.code))) throw error;
+      }
+    },
+    restore() {
+      for (const spy of spies) spy.mockRestore();
     },
   };
 }
@@ -161,10 +203,7 @@ describe('issue #4727: state-lock owner probe runs outside the write transaction
     expect(releaseStateFileLockSync(lock!)).toBe(true);
   });
 
-  it.each([
-    ['row owner', { artifact: false }],
-    ['owner file', { row: false }],
-  ] as const)('retries an inconclusive %s probe while attempts remain', (_label, seed) => {
+  it.each(ownerProbeCases)('retries an inconclusive %s probe while attempts remain', (_label, seed) => {
     const lockPath = join(stateDir, `inconclusive-${seed.row === false ? 'artifact' : 'row'}.lock`);
     seedOwner(lockPath, randomUUID(), seed);
     const verdicts: Array<string | null> = [null, 'absent'];
@@ -200,29 +239,29 @@ describe('issue #4727: state-lock owner probe runs outside the write transaction
     }
   });
 
-  it.each([
-    ['row owner', { artifact: false }],
-    ['owner file', { row: false }],
-  ] as const)('gives up without reacquiring the transaction when the %s probe exhausts the deadline', (_label, seed) => {
+  it.each(ownerProbeCases)('gives up without reacquiring the transaction when the %s probe exhausts the deadline', (_label, seed) => {
     const lockPath = join(stateDir, `exhausted-${seed.row === false ? 'artifact' : 'row'}.lock`);
     const nonce = randomUUID();
     seedOwner(lockPath, nonce, seed);
-    const execSpy = vi.spyOn(Database.prototype, 'exec');
+    const observer = observeDatabaseExec();
+    let probeRan = false;
     let begunAfterProbe = 0;
     try {
       const exhaustBudget = () => {
+        probeRan = true;
         const start = Date.now();
         while (Date.now() - start < 250) { /* simulated PowerShell probe latency */ }
-        execSpy.mockClear();
+        observer.statements.length = 0;
       };
-      const lock = acquireStateFileLockAtPathSync(lockPath, 2, false, false, 2000, 3000, 200, hooks(() => 'absent', exhaustBudget));
-      begunAfterProbe = execSpy.mock.calls.filter(([sql]) => sql === 'BEGIN IMMEDIATE').length;
+      const lock = acquireStateFileLockAtPathSync(lockPath, 2, false, false, 2000, 3000, 200, hooks(() => 'absent', exhaustBudget, observer.afterDatabaseOpen));
+      begunAfterProbe = observer.statements.filter((sql) => sql === 'BEGIN IMMEDIATE').length;
 
       expect(lock).toBeNull();
       expect(getStateFileLockFailureKind()).toBe('contention');
     } finally {
-      execSpy.mockRestore();
+      observer.restore();
     }
+    expect(probeRan).toBe(true);
     expect(begunAfterProbe).toBe(0);
     if (seed.row === false) {
       expect(JSON.parse(readFileSync(lockPath, 'utf8')).nonce).toBe(nonce);
@@ -235,23 +274,20 @@ describe('issue #4727: state-lock owner probe runs outside the write transaction
     const lockPath = join(stateDir, 'stale-after-cleanup.lock');
     seedOwner(lockPath, randomUUID(), { artifact: false });
     const intruderNonce = randomUUID();
-    const originalExec = Database.prototype.exec;
     let intruded = false;
-    const execSpy = vi.spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database.Database, sql: string) {
-      const result = originalExec.call(this, sql);
+    const observer = observeDatabaseExec((sql) => {
       if (sql === 'COMMIT' && !intruded) {
         intruded = true;
         // Another waiter claims the key and crashes during release: its owner file
         // is gone but its row was never deleted.
         seedOwner(lockPath, intruderNonce, { artifact: false });
       }
-      return result;
     });
     let lock: ReturnType<typeof acquire>;
     try {
-      lock = acquire(lockPath, 3, hooks(() => 'absent'));
+      lock = acquire(lockPath, 3, hooks(() => 'absent', undefined, observer.afterDatabaseOpen));
     } finally {
-      execSpy.mockRestore();
+      observer.restore();
     }
 
     expect(intruded).toBe(true);

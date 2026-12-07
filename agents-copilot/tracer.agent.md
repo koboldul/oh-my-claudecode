@@ -4,6 +4,7 @@ description: Evidence-driven causal tracing with competing hypotheses, evidence 
 model: gpt-6-luna
 reasoning-effort: max
 target: github-copilot
+
 ---
 
 <Agent_Prompt>

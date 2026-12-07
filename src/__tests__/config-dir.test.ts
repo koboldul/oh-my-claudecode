@@ -33,6 +33,40 @@ describe('getClaudeConfigDir', () => {
     expect(getClaudeConfigDir()).toBe(normalize(join(tmpdir(), 'custom-claude-config', '..', 'custom-claude-config')));
   });
 
+  it('does not require a home directory for an explicit config path', async () => {
+    const configured = join(tmpdir(), 'explicit-claude-config');
+    process.env.CLAUDE_CONFIG_DIR = configured;
+    vi.resetModules();
+    vi.doMock('os', () => ({
+      homedir: () => { throw new Error('home unavailable'); },
+    }));
+    try {
+      const { getClaudeConfigDir: resolveConfig } = await import('../utils/config-dir.js');
+      expect(resolveConfig()).toBe(normalize(configured));
+    } finally {
+      vi.doUnmock('os');
+      vi.resetModules();
+    }
+  });
+
+  it('keeps both script helpers usable without a home directory', () => {
+    const configured = join(tmpdir(), 'explicit-claude-config');
+    const output = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        "import os from 'node:os'; import { createRequire, syncBuiltinESMExports } from 'node:module'; os.homedir = () => { throw new Error('home unavailable'); }; syncBuiltinESMExports(); const esm = await import('./scripts/lib/config-dir.mjs'); const cjs = createRequire(import.meta.url)('./scripts/lib/config-dir.cjs'); process.stdout.write(JSON.stringify([esm.getClaudeConfigDir(), cjs.getClaudeConfigDir()]));",
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, CLAUDE_CONFIG_DIR: configured },
+        encoding: 'utf-8',
+      },
+    );
+    expect(JSON.parse(output)).toEqual([normalize(configured), normalize(configured)]);
+  });
+
   it('expands a bare tilde to the home directory', () => {
     process.env.CLAUDE_CONFIG_DIR = '~';
     expect(getClaudeConfigDir()).toBe(normalize(homedir()));

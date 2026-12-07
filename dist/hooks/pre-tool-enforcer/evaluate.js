@@ -232,7 +232,7 @@ function isVertexProvider(snapshot) {
         || snapshot.modelRouting.anthropicModel;
     return modelId.toLowerCase().startsWith('vertex_ai/');
 }
-function isNonClaudeProvider(snapshot) {
+function isNonClaudeProvider(snapshot, requireConfiguredProxy = false) {
     if (isBedrockProvider(snapshot) || isVertexProvider(snapshot))
         return true;
     const modelId = snapshot.modelRouting.claudeModel
@@ -257,7 +257,22 @@ function isNonClaudeProvider(snapshot) {
     ].filter(Boolean);
     const hasNormalClaude = activeModels.some((model) => model.toLowerCase().includes('claude')
         && !isProviderSpecificModelId(model));
-    return snapshot.modelRouting.forceInherit && !hasNormalClaude;
+    const routing = snapshot.omcConfig.routing;
+    const forceInherit = requireConfiguredProxy
+        ? isRecord(routing) && routing.forceInherit === true
+        : snapshot.modelRouting.forceInherit;
+    return forceInherit && !hasNormalClaude;
+}
+function isAltProviderModelId(modelId, snapshot) {
+    if (isBedrockProvider(snapshot)
+        || isVertexProvider(snapshot)
+        || !isNonClaudeProvider(snapshot, true))
+        return false;
+    return (snapshot.environment.OMC_PROVIDER_MODEL_PREFIXES ?? '')
+        .split(',')
+        .map((prefix) => prefix.trim())
+        .filter(Boolean)
+        .some((prefix) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[A-Za-z0-9][A-Za-z0-9._-]*(\\[\\d+[mk]\\])?$`, 'i').test(modelId));
 }
 function resolveTierAliasToSafeModel(tierAlias, snapshot) {
     const tier = tierAlias.toLowerCase();
@@ -366,7 +381,8 @@ export function evaluateModelRouting(call, envelope, snapshot) {
         if (toolModel) {
             if (!(isTierAlias(toolModel)
                 && resolveTierAliasToSafeModel(toolModel, snapshot))
-                && !isSubagentSafeModelId(toolModel)) {
+                && !isSubagentSafeModelId(toolModel)
+                && !isAltProviderModelId(toolModel, snapshot)) {
                 const tier = isTierAlias(toolModel)
                     ? toolModel.toUpperCase()
                     : (normalizeToCcAlias(toolModel) ?? '').toUpperCase();
@@ -380,7 +396,8 @@ export function evaluateModelRouting(call, envelope, snapshot) {
                 };
             }
         }
-        else if (sessionHasLmSuffix) {
+        else if (sessionHasLmSuffix
+            && !isAltProviderModelId(sessionModel, snapshot)) {
             const tierAlias = normalizeToCcAlias(sessionModel) || 'sonnet';
             const resolvedSafe = resolveTierAliasToSafeModel(tierAlias, snapshot);
             const suggestion = resolvedSafe
@@ -403,6 +420,7 @@ export function evaluateModelRouting(call, envelope, snapshot) {
                 : '';
             if (definitionModel
                 && !isSubagentSafeModelId(definitionModel)
+                && !isAltProviderModelId(definitionModel, snapshot)
                 && !isTierAlias(definitionModel)
                 && resolvedModel) {
                 return {
@@ -631,6 +649,11 @@ export function evaluateUltragoal(call, snapshot) {
     const mismatch = actualObjective
         ? `current Claude /goal appears unrelated: "${actual?.objective}".`
         : 'no active Claude /goal snapshot was visible to the hook.';
+    if (snapshot.environment.OMC_JEV_DENIAL_TEXTS?.trim() === '1') {
+        return `[ULTRAGOAL /GOAL REQUIRED] Active ultragoal state requires the matching Claude /goal before tools run; ${mismatch} `
+            + `Expected objective: ${expected || '<record one in ultragoal-state.json or .omc/ultragoal/goals.json>'}. `
+            + 'End this step without the call: end your turn with a line `BLOCKED: <reason, at least 20 characters>`.';
+    }
     return `[ULTRAGOAL /GOAL REQUIRED] Active ultragoal state requires the matching Claude /goal before tools run; ${mismatch} `
         + 'Activate /goal with the ultragoal objective, or set ALLOW_ULTRAGOAL_WITHOUT_GOAL=1 to bypass this guard intentionally. '
         + `Expected objective: ${expected || '<record one in ultragoal-state.json or .omc/ultragoal/goals.json>'}`;
@@ -902,7 +925,7 @@ function buildPreflightReason(snapshot) {
         + 'until context is reduced. Safe recovery: (1) pause new Task fan-out, (2) run /compact now, '
         + '(3) if compact fails, open a fresh session and continue from .omc/state + .omc/notepad.md.';
 }
-function deniedCallPlan(call, reason, effects, nextLedger, presentationKind = 'hook-deny', mutation, jevObservations) {
+function deniedCallPlan(call, reason, effects, nextLedger, denialGuard, presentationKind = 'hook-deny', mutation, jevObservations) {
     const evaluation = {
         callId: call.id,
         source: 'handler',
@@ -922,6 +945,7 @@ function deniedCallPlan(call, reason, effects, nextLedger, presentationKind = 'h
         evaluation,
         legacyPresentation,
         nextForceDelegationLedger: nextLedger,
+        denialGuard,
         ...(jevObservations ? { jevObservations } : {}),
     };
 }
@@ -959,7 +983,7 @@ export function evaluatePreToolCall(call, envelope, snapshot, ledger, readBudget
             return deniedCallPlan(call, `[SKILL vs AGENT] ${queriedName} is a Skill, not an agent. `
                 + `Do NOT call it via ${call.canonicalName}(${field}=...) — that agent type does not exist. `
                 + `Use the Skill tool instead: Skill(skill="oh-my-claudecode:${primary}"). `
-                + 'Do NOT substitute a similarly-named agent as a "closest match".', effects, ledger);
+                + 'Do NOT substitute a similarly-named agent as a "closest match".', effects, ledger, 'skill-vs-agent');
         }
     }
     let readBudgetWarning = '';
@@ -973,7 +997,7 @@ export function evaluatePreToolCall(call, envelope, snapshot, ledger, readBudget
                 snapshot.observedAtSec - READ_BUDGET_WARNING_RETENTION_SECONDS
             && previous.intentId !== intentId);
         if (readBudget?.decision === 'block') {
-            return deniedCallPlan(call, readBudget.reason, effects, ledger);
+            return deniedCallPlan(call, readBudget.reason, effects, ledger, 'read-budget');
         }
         if (readBudget?.decision === 'warn') {
             readBudgetWarning = readBudget.reason;
@@ -1048,13 +1072,17 @@ export function evaluatePreToolCall(call, envelope, snapshot, ledger, readBudget
             }
         }
     }
-    const ultragoalReason = evaluateUltragoal(call, snapshot);
+    const ultragoalReason = snapshot.jevUltragoalExemptions?.includes(call.id)
+        ? undefined
+        : evaluateUltragoal(call, snapshot);
     if (ultragoalReason) {
-        return deniedCallPlan(call, ultragoalReason, effects, ledger);
+        return deniedCallPlan(call, ultragoalReason, effects, ledger, ultragoalReason.includes('no active Claude /goal snapshot was visible')
+            ? 'ultragoal-goal-missing'
+            : 'ultragoal-goal');
     }
     const baseModelRouting = evaluateModelRouting(call, envelope, snapshot);
     if (baseModelRouting.denyReason) {
-        return deniedCallPlan(call, baseModelRouting.denyReason, effects, ledger);
+        return deniedCallPlan(call, baseModelRouting.denyReason, effects, ledger, 'model-routing');
     }
     const modelRoutingObservation = modelRoutingJevObservation(call, snapshot, baseModelRouting);
     const modelRouting = applyJevModelRoutingOverride(call, envelope, snapshot, baseModelRouting, modelRoutingObservation, modelRoutingOverrides);
@@ -1082,12 +1110,12 @@ export function evaluatePreToolCall(call, envelope, snapshot, ledger, readBudget
     if (forceDelegation.effect)
         effects.push(forceDelegation.effect);
     if (forceDelegation.denyReason) {
-        return deniedCallPlan(call, forceDelegation.denyReason, effects, forceDelegation.nextLedger, 'hook-deny', mutation, routingObservations);
+        return deniedCallPlan(call, forceDelegation.denyReason, effects, forceDelegation.nextLedger, 'force-delegation', 'hook-deny', mutation, routingObservations);
     }
     if (AGENT_HEAVY_TOOLS.has(call.canonicalName)
         && snapshot.transcript.contextPercent >=
             snapshot.transcript.contextThreshold) {
-        return deniedCallPlan(call, buildPreflightReason(snapshot), effects, forceDelegation.nextLedger, 'raw-block', mutation, routingObservations);
+        return deniedCallPlan(call, buildPreflightReason(snapshot), effects, forceDelegation.nextLedger, 'agent-heavy-preflight', 'raw-block', mutation, routingObservations);
     }
     const slopWarning = generateSlopWarning(call, envelope);
     const override = modelRoutingOverrides[call.id];

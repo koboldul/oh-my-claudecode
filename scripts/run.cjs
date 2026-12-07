@@ -14,8 +14,6 @@
 // Host process launch and fresh Node startup occur before this boundary.
 const SESSION_END_RUNNER_STARTED_AT = process.hrtime.bigint();
 const RUNNER_STARTED_AT = Date.now();
-const { spawn, spawnSync } = require('child_process');
-const { PassThrough, Writable } = require('stream');
 const {
   existsSync,
   readFileSync,
@@ -23,17 +21,40 @@ const {
   writeFileSync,
   writeSync,
 } = require('fs');
-const { tmpdir } = require('os');
 const path = require('path');
 const { join, basename, dirname } = path;
-const { hardenWindowsExeSearch } = require('./lib/windows-search.cjs');
 
-hardenWindowsExeSearch();
+let childProcessModule;
+function getChildProcess() {
+  if (!childProcessModule) childProcessModule = require('child_process');
+  return childProcessModule;
+}
+
+let streamModule;
+function getStream() {
+  if (!streamModule) streamModule = require('stream');
+  return streamModule;
+}
+
+let osModule;
+function getTmpdir() {
+  if (!osModule) osModule = require('os');
+  return osModule.tmpdir();
+}
+
+let windowsExeSearchHardened = false;
+function ensureWindowsExeSearchHardened() {
+  if (windowsExeSearchHardened) return;
+  windowsExeSearchHardened = true;
+  const { hardenWindowsExeSearch } = require('./lib/windows-search.cjs');
+  hardenWindowsExeSearch();
+}
 
 let spawnInvocationCount = 0;
 function spawnProcess(...args) {
+  ensureWindowsExeSearchHardened();
   spawnInvocationCount += 1;
-  return spawn(...args);
+  return getChildProcess().spawn(...args);
 }
 
 
@@ -134,6 +155,7 @@ const MAX_DECLARED_GENERIC_TIMEOUT_MS = 60000;
 const WINDOWS_REAP_TIMEOUT_MS = 400;
 const PROTOCOL_STDIO_SETTLE_MS = 150;
 const HOST_DELIVERY_ACK_ENV = 'OMC_RUNNER_HOST_DELIVERY_ACK';
+const HOST_PROCESS_IDENTITY_ENV = 'OMC_RUNNER_PROCESS_IDENTITY';
 const HOST_DELIVERY_DEADLINE_ENV = 'OMC_RUNNER_HOST_DELIVERY_DEADLINE_AT';
 const HOST_DELIVERY_PROTOCOL = 'omc-host-delivery-v1';
 const HOST_DELIVERY_REQUEST = 'stdout-request';
@@ -348,6 +370,7 @@ function resolveChildEnv(
   targetPath,
   hostDeliveryAck = false,
   hostDeliveryDeadlineAt,
+  processIdentity = false,
 ) {
   const originalPluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
   const hasCopilotEnvSignal = Boolean(
@@ -368,6 +391,7 @@ function resolveChildEnv(
   const effectivePluginRoot = originalPluginRoot || inferredPluginRoot;
   const childEnv = { ...process.env };
   delete childEnv[HOST_DELIVERY_ACK_ENV];
+  delete childEnv[HOST_PROCESS_IDENTITY_ENV];
   delete childEnv[HOST_DELIVERY_DEADLINE_ENV];
 
   if (!originalPluginRoot && inferredPluginRoot) {
@@ -388,6 +412,9 @@ function resolveChildEnv(
 
   if (hostDeliveryAck) {
     childEnv[HOST_DELIVERY_ACK_ENV] = '1';
+  }
+  if (processIdentity) childEnv[HOST_PROCESS_IDENTITY_ENV] = '1';
+  if (hostDeliveryAck || processIdentity) {
     if (
       Number.isSafeInteger(hostDeliveryDeadlineAt)
       && hostDeliveryDeadlineAt > 0
@@ -436,8 +463,40 @@ function resolveWorkerTarget(resolution, extraArgs) {
   }
 }
 
+function resolveIdentityCapability(resolution, extraArgs) {
+  if (process.platform !== 'win32') return false;
+  const name = basename(resolution.targetPath);
+  const pool = String(process.env.OMC_JEV_POOL ?? '').trim() === '1';
+  const preTool = name === 'pre-tool-enforcer.mjs' && extraArgs.length === 0;
+  const tracker = name === 'subagent-tracker.mjs' && extraArgs.length === 1
+    && (extraArgs[0] === 'start' || extraArgs[0] === 'stop');
+  const failure = name === 'post-tool-use-failure.mjs' && extraArgs.length === 0;
+  if (preTool) {
+    if (!pool && String(process.env.OMC_JEV_HANDOFF ?? '').trim() !== '1'
+      && String(process.env.OMC_JEV_DENIAL_COUNTER ?? '').trim() !== '1') return false;
+  } else if ((!tracker && !failure) || !pool) {
+    return false;
+  }
+  const root = resolution.trustedPluginRoot || canonicalPluginRoot(dirname(__dirname));
+  if (!root) return false;
+  try {
+    const target = normalizedComparisonPath(resolution.targetPath);
+    if (target !== normalizedComparisonPath(join(root, 'scripts', name))) return false;
+    const manifest = resolveHookTimeoutMsFromRoot(root, resolution.targetPath, extraArgs);
+    const event = preTool ? 'PreToolUse' : failure ? 'PostToolUseFailure'
+      : extraArgs[0] === 'start' ? 'SubagentStart' : 'SubagentStop';
+    return manifest?.event === event;
+  } catch {
+    return false;
+  }
+}
+
 function resolveSessionEndTarget(resolution, extraArgs) {
   if (extraArgs.length !== 0) return null;
+  const scriptName = basename(resolution.targetPath);
+  if (scriptName !== 'session-end.mjs' && scriptName !== 'wiki-session-end.mjs') {
+    return null;
+  }
 
   const trustedRoot = resolution.trustedPluginRoot
     || canonicalPluginRoot(dirname(dirname(resolution.targetPath)));
@@ -455,10 +514,6 @@ function resolveSessionEndTarget(resolution, extraArgs) {
       : resolvedTarget;
     if (!isContainedBy(canonicalRoot, canonicalTarget)) return null;
 
-    const scriptName = basename(resolution.targetPath);
-    if (scriptName !== 'session-end.mjs' && scriptName !== 'wiki-session-end.mjs') {
-      return null;
-    }
     const resolvedExpectedTarget = pathApi.normalize(
       path.resolve(trustedRoot, 'scripts', scriptName),
     );
@@ -581,6 +636,12 @@ function createWindowsProcessIdentityBroker(deadlineAt) {
   ) {
     return null;
   }
+  let acquireProbePermit;
+  try {
+    ({ acquireProbePermit } = require('./lib/process-identity.cjs'));
+  } catch {
+    return null;
+  }
 
   const command = [
     '$line = [Console]::In.ReadLine()',
@@ -597,32 +658,10 @@ function createWindowsProcessIdentityBroker(deadlineAt) {
   ].join('; ');
 
   let child;
-  try {
-    child = spawn(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-InputFormat',
-        'Text',
-        '-OutputFormat',
-        'Text',
-        '-Command',
-        command,
-      ],
-      {
-        stdio: ['pipe', 'pipe', 'ignore'],
-        windowsHide: true,
-      },
-    );
-  } catch {
-    return null;
-  }
-
-  recordTestProcess('identity-probe', child.pid);
   let output = '';
   let requestedPid;
   let settled = false;
+  const controller = new AbortController();
   let resolveResult;
   const result = new Promise((resolve) => {
     resolveResult = resolve;
@@ -635,47 +674,93 @@ function createWindowsProcessIdentityBroker(deadlineAt) {
   };
   const kill = () => {
     try {
-      if (!child.killed) child.kill();
+      if (child && !child.killed) child.kill();
     } catch {
       // The helper may already have exited.
     }
   };
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', chunk => {
-    output += chunk;
-    if (output.length > 128) kill();
-  });
-  child.once('error', () => finish(null));
-  child.once('exit', () => {
-    const ticks = output.trim().match(/^\d{1,19}$/)?.[0];
-    finish(ticks ? `ticks:${ticks}` : null);
-  });
   const timer = setTimeout(() => {
+    controller.abort();
     kill();
+    if (requestedPid === undefined) finish(null);
   }, Math.max(1, deadlineAt - Date.now()));
 
   return {
     request(pid) {
       if (
-        requestedPid !== undefined
-        || !Number.isSafeInteger(pid)
+        !Number.isSafeInteger(pid)
         || pid <= 0
         || Date.now() >= deadlineAt
       ) {
         return Promise.resolve(null);
       }
-      requestedPid = pid;
-      try {
-        child.stdin.end(`${pid}\n`);
-      } catch {
-        kill();
+      if (requestedPid !== undefined) {
+        return requestedPid === pid ? result : Promise.resolve(null);
       }
+      if (settled || controller.signal.aborted) return Promise.resolve(null);
+      requestedPid = pid;
+      // The IPC handler has authenticated the child PID; only now use a probe lane.
+      void (async () => {
+        const permit = await acquireProbePermit({ deadlineAt, signal: controller.signal });
+        if (!permit) {
+          finish(null);
+          return;
+        }
+        if (controller.signal.aborted) {
+          permit.release();
+          finish(null);
+          return;
+        }
+        try {
+          ensureWindowsExeSearchHardened();
+          child = getChildProcess().spawn(
+            'powershell',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-InputFormat',
+              'Text',
+              '-OutputFormat',
+              'Text',
+              '-Command',
+              command,
+            ],
+            {
+              stdio: ['pipe', 'pipe', 'ignore'],
+              windowsHide: true,
+            },
+          );
+        } catch {
+          permit.release();
+          finish(null);
+          return;
+        }
+        recordTestProcess('identity-probe', child.pid);
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', chunk => {
+          output += chunk;
+          if (output.length > 128) kill();
+        });
+        child.once('error', () => {});
+        child.once('close', () => {
+          try { permit.release(); } finally {
+            const ticks = output.trim().match(/^\d{1,19}$/)?.[0];
+            const value = ticks ? BigInt(ticks) : 0n;
+            finish(value > 621355968000000000n && value <= 3155378975999999999n
+              ? `ticks:${ticks}` : null);
+          }
+        });
+        try { child.stdin.end(`${pid}\n`); } catch { kill(); }
+        if (controller.signal.aborted) kill();
+      })().catch(() => finish(null));
       return result;
     },
     close() {
       if (!settled) {
-        try { child.stdin.destroy(); } catch { /* already closed */ }
+        controller.abort();
+        try { child?.stdin.destroy(); } catch { /* already closed */ }
         kill();
+        if (requestedPid === undefined) finish(null);
       }
       return result;
     },
@@ -983,7 +1068,7 @@ function captureProcessStartIdentity(pid) {
   }
   if (process.platform === 'darwin') {
     try {
-      const { status, stdout } = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='],
+      const { status, stdout } = getChildProcess().spawnSync('ps', ['-p', String(pid), '-o', 'lstart='],
         { env: { ...process.env, LC_ALL: 'C' }, timeout: 2000, windowsHide: true });
       if (status !== 0) return null;
       const time = new Date(stdout.trim()).getTime();
@@ -1034,7 +1119,7 @@ async function reapTree(child, childIdentity) {
     // the runner. Do not use spawnSync: Node can wait beyond its timeout.
     try {
       const killer = spawnProcess('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
-        cwd: tmpdir(),
+        cwd: getTmpdir(),
         windowsHide: true,
         stdio: 'ignore',
       });
@@ -1052,6 +1137,8 @@ async function reapTree(child, childIdentity) {
         killer.once('close', finish);
         timer = setTimeout(() => {
           try { killer.kill('SIGKILL'); } catch { /* already exited */ }
+          killer.unref();
+          finish();
         }, WINDOWS_REAP_TIMEOUT_MS);
       });
     } catch {
@@ -1462,6 +1549,7 @@ function createProtocolSink(hooks = {}) {
     install();
     const bind = (source, dest, name) => {
       if (!source) return;
+      const { PassThrough, Writable } = getStream();
       const tap = new PassThrough();
       const binding = {
         source,
@@ -1658,10 +1746,13 @@ function hostDeliveryAbortGraceMs(manifestHook, timeoutMs) {
 }
 
 function superviseGenericChild(targetPath, extraArgs) {
+  ensureWindowsExeSearchHardened();
   let terminal = false;
   const relayHostDelivery = process.env[HOST_DELIVERY_ACK_ENV] === '1';
-  const child = spawn(process.execPath, [targetPath, ...extraArgs], {
-    stdio: relayHostDelivery
+  const relayIdentity = process.env[HOST_PROCESS_IDENTITY_ENV] === '1';
+  const relayChannel = relayHostDelivery || relayIdentity;
+  const child = getChildProcess().spawn(process.execPath, [targetPath, ...extraArgs], {
+    stdio: relayChannel
       ? ['inherit', 'inherit', 'inherit', 'ipc']
       : 'inherit',
     env: {
@@ -1676,12 +1767,9 @@ function superviseGenericChild(targetPath, extraArgs) {
   const childIdentity = child.pid ? captureProcessStartIdentity(child.pid) : null;
   const relayToParent = message => {
     if (
-      !relayHostDelivery
-      || (
-        !isHostDeliveryRequest(message)
-        && !isHostDeliveryProcess(message)
-        && !isHostProcessIdentityRequest(message)
-      )
+      !relayChannel
+      || !(isHostProcessIdentityRequest(message)
+        || (relayHostDelivery && (isHostDeliveryRequest(message) || isHostDeliveryProcess(message))))
       || typeof process.send !== 'function'
       || !process.connected
     ) {
@@ -1709,12 +1797,9 @@ function superviseGenericChild(targetPath, extraArgs) {
   };
   const relayToChild = message => {
     if (
-      !relayHostDelivery
-      || (
-        !isHostDeliveryMessage(message, HOST_DELIVERY_RESULT)
-        && !isHostDeliveryAbort(message)
-        && !isHostProcessIdentityResult(message)
-      )
+      !relayChannel
+      || !(isHostProcessIdentityResult(message)
+        || (relayHostDelivery && (isHostDeliveryMessage(message, HOST_DELIVERY_RESULT) || isHostDeliveryAbort(message))))
       || typeof child.send !== 'function'
       || !child.connected
     ) {
@@ -1722,7 +1807,7 @@ function superviseGenericChild(targetPath, extraArgs) {
     }
     try { child.send(message, () => {}); } catch { /* child already gone */ }
   };
-  if (relayHostDelivery) {
+  if (relayChannel) {
     child.on('message', relayToParent);
     process.on('message', relayToChild);
   }
@@ -1756,7 +1841,8 @@ function superviseGenericChild(targetPath, extraArgs) {
 function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options = {}) {
   const deadlineAt = options.deadlineAt;
   const hostDeliveryAck = options.hostDeliveryAck === true;
-  const identityBroker = hostDeliveryAck
+  const processIdentity = options.processIdentity === true;
+  const identityBroker = hostDeliveryAck || processIdentity
     ? createWindowsProcessIdentityBroker(deadlineAt)
     : null;
   let child;
@@ -1843,17 +1929,19 @@ function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options
       });
     };
     try {
+      ensureWindowsExeSearchHardened();
       const childEnv = resolveChildEnv(
         targetPath,
         hostDeliveryAck,
         Number.isFinite(deadlineAt) ? deadlineAt : protocolDeadline,
+        processIdentity,
       );
-      child = spawn(process.execPath, resolveGenericChildCommand(targetPath, extraArgs), {
+      child = getChildProcess().spawn(process.execPath, resolveGenericChildCommand(targetPath, extraArgs), {
         env: {
           ...childEnv,
           OMC_SESSION_OWNER_PID: childEnv.OMC_SESSION_OWNER_PID || String(process.ppid),
         },
-        stdio: resolveGenericChildStdio(process.platform, hostDeliveryAck),
+        stdio: resolveGenericChildStdio(process.platform, hostDeliveryAck || processIdentity),
         windowsHide: true,
         detached: true,
       });
@@ -1874,12 +1962,19 @@ function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options
     sink.attachChild(child);
     childIdentity = child.pid ? captureProcessStartIdentity(child.pid) : null;
     const onHostDeliveryMessage = message => {
-      if (!hostDeliveryAck) return;
+      if (!hostDeliveryAck && !processIdentity) return;
       if (isHostDeliveryProcess(message)) {
+        if (!hostDeliveryAck) return;
         recordTestProcess(message.role, message.pid);
         return;
       }
       if (isHostProcessIdentityRequest(message)) {
+        if (process.platform !== 'win32' && message.pid !== child.pid) {
+          try {
+            child.send(hostProcessIdentityResult(message, null, 'process identity request did not match the hook'), () => {});
+          } catch { /* the child may already have exited */ }
+          return;
+        }
         void Promise.resolve(
           identityBroker?.request(message.pid) ?? null,
         ).then(identity => {
@@ -1901,6 +1996,7 @@ function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options
         });
         return;
       }
+      if (!hostDeliveryAck) return;
       if (
         !isHostDeliveryRequest(message)
         || deliveryRequests.has(message.id)
@@ -1923,7 +2019,7 @@ function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options
         try { child.send(response, () => {}); } catch { /* child already gone */ }
       });
     };
-    if (hostDeliveryAck) child.on('message', onHostDeliveryMessage);
+    if (hostDeliveryAck || processIdentity) child.on('message', onHostDeliveryMessage);
 
     detachHandlers = () => {
       clearTimeout(timer);
@@ -2065,8 +2161,19 @@ function runGenericChild(targetPath, extraArgs, timeoutMs, manifestHook, options
 //
 // `process.argv[1]` is restored to the hook path so entry guards of the form
 // `import.meta.url === pathToFileURL(process.argv[1]).href` still fire.
+//
+// A hook that gives up on stdin under its own deadline (the readSessionEndFrame
+// 25ms/100ms deadlines and the readStdin timeout destroy the stream without
+// EOF) cannot release the worker stdio MessagePort: destroying the worker-side
+// stream leaves the port referenced, so the thread idled until the runner
+// budget expired, the hook's protocol output was discarded, and a bogus
+// timeout was reported. Once the stream is destroyed the hook has provably
+// given up on stdin; unreferencing the port then hands the thread's lifetime
+// back to the hook itself and the worker exits naturally, with its own output
+// and exit code, as soon as the hook finishes. The poll is unref'd so it
+// never extends the worker's lifetime on its own.
 const WORKER_STDIN_BOOTSTRAP = `
-const { workerData } = require('node:worker_threads');
+const { workerData, MessagePort } = require('node:worker_threads');
 const { fileURLToPath } = require('node:url');
 const targetUrl = workerData.omcWorkerTarget;
 process.argv[1] = fileURLToPath(targetUrl);
@@ -2077,6 +2184,24 @@ function drainUnreadStdin() {
   if (stdin.listenerCount('data') > 0 || stdin.listenerCount('readable') > 0) return;
   try { stdin.resume(); } catch { /* already closed */ }
 }
+function unrefGivenUpStdinPort() {
+  const stdin = process.stdin;
+  if (!stdin || stdin.readableEnded) return true;
+  if (!stdin.destroyed) return false;
+  // Node internals, not public API: found under a symbol on process.stdin.
+  // Verified on Node 20.19.2, 20.20.2 and 22.18. If a future Node moves it,
+  // portSymbol is undefined and the port stays referenced: no crash, but the
+  // worker waits for the runner budget to expire, as before the fix.
+  const portSymbol = Object.getOwnPropertySymbols(stdin).find((s) => stdin[s] instanceof MessagePort);
+  if (portSymbol) {
+    try { stdin[portSymbol].unref(); } catch { /* already released */ }
+  }
+  return true;
+}
+const stdinPortPoll = setInterval(() => {
+  if (unrefGivenUpStdinPort()) clearInterval(stdinPortPoll);
+}, 10);
+stdinPortPoll.unref();
 import(targetUrl).then(
   () => { setImmediate(drainUnreadStdin); },
   (error) => {
@@ -2098,6 +2223,7 @@ function gitGuardrailsPreCheck() {
 }
 
 async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
+  ensureWindowsExeSearchHardened();
   const { pathToFileURL } = require('url');
   const { Worker } = require('worker_threads');
   let worker;
@@ -2115,7 +2241,7 @@ async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
   const deliveryDeadline = Number.isSafeInteger(options.deadlineAt)
     ? options.deadlineAt
     : RUNNER_STARTED_AT + timeoutMs;
-  const identityBroker = options.hostDeliveryAck === true
+  const identityBroker = options.hostDeliveryAck === true || options.processIdentity === true
     ? createWindowsProcessIdentityBroker(deliveryDeadline)
     : null;
   let deliveryChain = Promise.resolve();
@@ -2181,10 +2307,12 @@ async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
   };
   const onHostDeliveryMessage = message => {
     if (isHostDeliveryProcess(message)) {
+      if (options.hostDeliveryAck !== true) return;
       recordTestProcess(message.role, message.pid);
       return;
     }
     if (isHostProcessIdentityRequest(message)) {
+      if (options.hostDeliveryAck !== true && options.processIdentity !== true) return;
       if (message.pid !== process.pid) {
         sendProcessIdentityResult(
           message,
@@ -2206,6 +2334,7 @@ async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
       });
       return;
     }
+    if (options.hostDeliveryAck !== true) return;
     if (!isHostDeliveryRequest(message)) return;
     deliveryChain = deliveryChain
       .then(() => processDeliveryRequest(message))
@@ -2301,6 +2430,7 @@ async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
             targetPath,
             options.hostDeliveryAck === true,
             deliveryDeadline,
+            options.processIdentity === true,
           ),
           workerData: { omcWorkerTarget: pathToFileURL(targetPath).href },
         });
@@ -2333,6 +2463,44 @@ async function runWorker(targetPath, manifestHook, timeoutMs, options = {}) {
   }
 }
 
+// Hook timing (opt-in): with OMC_HOOK_TIMING=1 (only the value 1) every hook run appends one row {ts, hook, ms} to hook-timing.jsonl
+// in the Jev log directory (OMC_JEV_LOG_DIR, default ~/.omc/state/jev). The write is synchronous in the 'exit' handler, so it covers
+// every way out that runs 'exit' handlers (worker, session end, generic child, timeout, process.exit, and on the generic path
+// SIGTERM, SIGINT and SIGHUP, which that path handles). A process the OS kills (SIGKILL), and a SIGTERM, SIGINT or SIGHUP that reaches
+// the worker or session-end path (no signal handler there), end without an 'exit' event and leave no row. ms is the uptime of the
+// whole run.cjs process, node start included; hook is the script name plus its arguments (run.cjs does not read the hook event).
+// A failed write is swallowed: nothing is printed and the exit code is never changed. Rotation follows OMC_JEV_LOG_MAX_MB like the
+// other Jev logs (a canonical positive integer of MiB, otherwise off): a larger file is renamed to
+// hook-timing-YYYYMMDD-HHmmss-<pid>.jsonl (UTC) before the append, and only the newest two renamed files are kept. Not called at all
+// when the switch is off.
+function startHookTiming(targetPath, args) {
+  process.once('exit', () => {
+    try {
+      const ms = Math.round(process.uptime() * 1000);
+      const hook = Array.from([basename(targetPath), ...args].join(' ').replace(/[\u0000-\u001f\u007f]/g, ' ')).slice(0, 200).join(''); // 200 code points, never a lone surrogate
+      const fs = require('fs');
+      const { homedir } = require('os');
+      const dir = process.env.OMC_JEV_LOG_DIR || join(homedir(), '.omc', 'state', 'jev');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'hook-timing.jsonl');
+      const rawMb = process.env.OMC_JEV_LOG_MAX_MB;
+      const maxMb = typeof rawMb === 'string' && /^[1-9]\d*$/.test(rawMb) ? Number(rawMb) : 0;
+      if (Number.isSafeInteger(maxMb) && maxMb > 0 && maxMb <= Math.floor(Number.MAX_SAFE_INTEGER / 1048576)) {
+        try {
+          if (fs.statSync(file).size > maxMb * 1048576) {
+            const stamp = new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[-:]/g, '').replace('T', '-');
+            const rotated = join(dir, `hook-timing-${stamp}-${process.pid}.jsonl`);
+            if (!existsSync(rotated)) fs.renameSync(file, rotated);
+            const old = fs.readdirSync(dir).filter((f) => /^hook-timing-\d{8}-\d{6}-\d+\.jsonl$/.test(f)).sort().slice(0, -2);
+            for (const f of old) fs.unlinkSync(join(dir, f));
+          }
+        } catch { /* no file yet, a lost rename race or a failed delete: append anyway */ }
+      }
+      fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), hook, ms }) + '\n', 'utf8');
+    } catch { /* fail-open: a timing row never changes the hook outcome */ }
+  });
+}
+
 async function main() {
   const target = process.argv[2];
   if (target === '--generic-child-supervisor') {
@@ -2352,6 +2520,7 @@ async function main() {
   const extraArgs = process.argv.slice(3);
   const sessionEndManifestHook = resolveSessionEndTarget(resolution, extraArgs);
   if (sessionEndManifestHook) {
+    if (process.env.OMC_HOOK_TIMING === '1') startHookTiming(resolution.targetPath, extraArgs);
     const childEnv = resolveChildEnv(resolution.targetPath);
     const frame = await readSessionEndInput();
     if (frame.status !== 'ok') {
@@ -2390,6 +2559,7 @@ async function main() {
     workerManifestHook
     && basename(resolution.targetPath) === HOST_DELIVERY_SCRIPT
   );
+  const processIdentity = resolveIdentityCapability(resolution, extraArgs);
   const forceGeneric = Boolean(
     workerManifestHook
     && forceTrustedWorkerGenericForTest()
@@ -2401,6 +2571,7 @@ async function main() {
     ) {
       return 0;
     }
+    if (process.env.OMC_HOOK_TIMING === '1') startHookTiming(resolution.targetPath, extraArgs);
     const workerTimeoutMs = resolveTrustedWorkerTimeoutMs(resolution.targetPath, workerManifestHook);
     return runWorker(
       resolution.targetPath,
@@ -2409,6 +2580,7 @@ async function main() {
       {
         deadlineAt: RUNNER_STARTED_AT + workerTimeoutMs,
         hostDeliveryAck,
+        processIdentity,
       },
     );
   }
@@ -2425,12 +2597,14 @@ async function main() {
       ? requestedTestTimeout
       : Math.max(1000, Math.floor(manifestTimeoutMs * 0.5));
     const timeoutMs = Math.min(manifestTimeoutMs, budgetMs);
+    if (process.env.OMC_HOOK_TIMING === '1') startHookTiming(resolution.targetPath, extraArgs);
     return runWorker(resolution.targetPath, trustedSessionEndHook, timeoutMs);
   }
 
   const manifestHook = workerManifestHook
     || resolveHookTimeoutMs(resolution.targetPath, extraArgs);
   const timeoutMs = resolveGenericTimeoutMs(manifestHook);
+  if (process.env.OMC_HOOK_TIMING === '1') startHookTiming(resolution.targetPath, extraArgs);
   return runGenericChild(
     resolution.targetPath,
     extraArgs,
@@ -2439,6 +2613,7 @@ async function main() {
     {
       deadlineAt: RUNNER_STARTED_AT + timeoutMs,
       hostDeliveryAck,
+      processIdentity,
     },
   );
 }

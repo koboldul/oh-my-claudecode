@@ -122,25 +122,27 @@ function resolveHome(environment) {
         || homedir();
 }
 function resolveClaudeConfigDirectory(environment) {
-    const home = resolveHome(environment);
     const configured = stringValue(environment.CLAUDE_CONFIG_DIR);
     if (!configured)
-        return join(home, '.claude');
+        return join(resolveHome(environment), '.claude');
     if (configured === '~')
-        return home;
+        return resolveHome(environment);
     if (configured.startsWith('~/') || configured.startsWith('~\\')) {
-        return join(home, configured.slice(2));
+        return join(resolveHome(environment), configured.slice(2));
     }
     return configured;
 }
 function resolveUserConfigDirectory(environment) {
+    const configured = process.platform === 'win32'
+        ? stringValue(environment.APPDATA)
+        : stringValue(environment.XDG_CONFIG_HOME);
+    if (configured)
+        return configured;
     const home = resolveHome(environment);
     if (process.platform === 'win32') {
-        return stringValue(environment.APPDATA)
-            || join(home, 'AppData', 'Roaming');
+        return join(home, 'AppData', 'Roaming');
     }
-    return stringValue(environment.XDG_CONFIG_HOME)
-        || join(home, '.config');
+    return join(home, '.config');
 }
 function defaultReadText(path, maxBytes = Number.POSITIVE_INFINITY) {
     let linkStat;

@@ -17,6 +17,16 @@ const OUTPUT_DIR = join(ROOT, 'agents-copilot');
 const COPILOT_SOL_MODEL = 'gpt-6.2-sol';
 const COPILOT_LUNA_MODEL = 'gpt-6-luna';
 const COPILOT_REASONING_EFFORT = 'max';
+const CLAUDE_DESKTOP_TOOLS = new Set([
+  'artifact',
+  'artifactcomments',
+  'artifactdata',
+  'artifactcheck',
+  'mcp__ccd_turn__*',
+  'mcp__ccd_session__*',
+  'mcp__visualize__*',
+  'mcp__claude_browser__*',
+]);
 
 function getCopilotModel(frontmatter) {
   if (/^name:\s*executor\s*$/m.test(frontmatter)) {
@@ -81,20 +91,24 @@ export function transformCopilotAgent(source, sourceName = 'agent.md') {
     .replace(/^target:\s*\S+.*\r?\n?/m, '');
 
   const disallowedToolsMatch = frontmatter.match(/^disallowedTools:\s*(.*)$/m);
+  let restrictDirectEditing = false;
   if (disallowedToolsMatch) {
     const disallowedTools = disallowedToolsMatch[1]
       .split(',')
       .map((tool) => tool.trim().toLowerCase())
       .filter(Boolean);
-    const onlyDirectEditTools = disallowedTools.every((tool) => ['write', 'edit'].includes(tool));
-    if (!onlyDirectEditTools) {
+    const supportedTools = disallowedTools.every(
+      (tool) => ['write', 'edit'].includes(tool) || CLAUDE_DESKTOP_TOOLS.has(tool),
+    );
+    if (!supportedTools) {
       throw new Error(`Agent ${sourceName} has unsupported disallowedTools: ${disallowedToolsMatch[1]}`);
     }
+    restrictDirectEditing = disallowedTools.some((tool) => ['write', 'edit'].includes(tool));
     frontmatter = frontmatter.replace(/^disallowedTools:\s*.*\r?\n?/m, '');
   }
 
   const modelLine = `model: ${copilotModel}`;
-  const toolsLine = disallowedToolsMatch
+  const toolsLine = restrictDirectEditing
     ? '\ntools: [execute, read, search, agent, web, todo]'
     : '';
   frontmatter = frontmatter.replace(

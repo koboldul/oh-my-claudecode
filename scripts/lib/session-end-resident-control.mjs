@@ -3,7 +3,6 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -81,8 +80,8 @@ async function residentLiveness(pluginRoot, control, deadlineAt) {
     try {
       process.kill(control.pid, 0);
       return 'unknown';
-    } catch {
-      return 'dead';
+    } catch (error) {
+      return error?.code === 'ESRCH' ? 'dead' : 'unknown';
     }
   }
 }
@@ -97,6 +96,29 @@ function removeOwnedEndpoint(context) {
   }
 }
 
+function readProcessingClaim(claimPath) {
+  try {
+    return ipc.readPrivateJson(claimPath, ipc.MAX_HEADER_BYTES);
+  } catch {
+    return null;
+  }
+}
+
+function isQuarantinedClaim(claim) {
+  return Boolean(
+    Number.isInteger(claim?.attempts)
+    && claim.attempts >= 3
+    && Number.isFinite(claim?.failedAt),
+  );
+}
+
+function hasPreservedRetryClaim(claim) {
+  return Boolean(
+    Number.isInteger(claim?.attempts)
+    && Number.isFinite(claim?.failedAt),
+  );
+}
+
 function recoverProcessingFrames(context) {
   let entries = [];
   try {
@@ -104,15 +126,21 @@ function recoverProcessingFrames(context) {
   } catch {
     return;
   }
+  const preservedClaims = new Set();
   for (const entry of entries) {
-    if (!entry.isFile() || entry.isSymbolicLink()) continue;
-    const source = join(context.processingDir, entry.name);
-    if (entry.name.endsWith('.claim.json')) {
-      try { unlinkSync(source); } catch { /* best effort */ }
+    if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.frame')) {
       continue;
     }
-    if (!entry.name.endsWith('.frame')) continue;
+    const source = join(context.processingDir, entry.name);
+    const claimName = `${entry.name}.claim.json`;
+    const claimPath = join(context.processingDir, claimName);
+    const claim = readProcessingClaim(claimPath);
+    if (isQuarantinedClaim(claim)) {
+      preservedClaims.add(claimName);
+      continue;
+    }
     const destination = join(context.readyDir, entry.name);
+    let movedToReady = false;
     try {
       if (existsSync(destination)) {
         const sourceFrame = ipc.readSpoolFrame(source);
@@ -122,13 +150,41 @@ function recoverProcessingFrames(context) {
           && sourceFrame.header.rawDigest === destinationFrame.header.rawDigest
         ) {
           unlinkSync(source);
+          movedToReady = true;
         }
       } else {
-        renameSync(source, destination);
+        ipc.renameSyncWithRetry(source, destination);
+        movedToReady = true;
+      }
+      if (movedToReady && hasPreservedRetryClaim(claim)) {
+        preservedClaims.add(claimName);
+      } else if (movedToReady) {
+        try { unlinkSync(claimPath); } catch { /* best effort */ }
       }
     } catch {
       // Leave ambiguous durable data untouched for manual recovery.
+      if (claim) preservedClaims.add(claimName);
     }
+  }
+  for (const entry of entries) {
+    if (
+      !entry.isFile()
+      || entry.isSymbolicLink()
+      || !entry.name.endsWith('.claim.json')
+      || preservedClaims.has(entry.name)
+    ) {
+      continue;
+    }
+    const claimPath = join(context.processingDir, entry.name);
+    const frameName = entry.name.slice(0, -'.claim.json'.length);
+    const claim = readProcessingClaim(claimPath);
+    if (
+      existsSync(join(context.readyDir, frameName))
+      && hasPreservedRetryClaim(claim)
+    ) {
+      continue;
+    }
+    try { unlinkSync(claimPath); } catch { /* best effort */ }
   }
   ipc.fsyncDirectory(context.readyDir);
 }
@@ -327,6 +383,22 @@ async function waitForReady(context, instanceId, deadlineAt) {
   return null;
 }
 
+const MAX_RESIDENT_START_TIMEOUT_MS = 5_000;
+const POSIX_LIVENESS_BUDGET_MS = 300;
+const WINDOWS_MAX_LIVENESS_BUDGET_MS = 2_500;
+
+function residentLivenessDeadlineAt(deadlineAt) {
+  const remainingMs = Math.max(1, deadlineAt - Date.now());
+  if (process.platform !== 'win32') {
+    return Math.min(deadlineAt, Date.now() + POSIX_LIVENESS_BUDGET_MS);
+  }
+  const budgetMs = Math.min(
+    WINDOWS_MAX_LIVENESS_BUDGET_MS,
+    Math.max(POSIX_LIVENESS_BUDGET_MS, Math.floor(remainingMs * 0.6)),
+  );
+  return Math.min(deadlineAt, Date.now() + budgetMs);
+}
+
 export async function ensureSessionEndResident({
   pluginRoot,
   directory,
@@ -353,13 +425,14 @@ export async function ensureSessionEndResident({
     return { status: 'acl-hardening-failed', context };
   }
 
-  const deadlineAt = Date.now() + Math.max(1, Math.min(1_500, timeoutMs));
+  const deadlineAt =
+    Date.now() + Math.max(1, Math.min(MAX_RESIDENT_START_TIMEOUT_MS, timeoutMs));
   const existing = readResidentControl(context);
   if (existing) {
     const liveness = await residentLiveness(
       context.pluginRoot,
       existing,
-      Math.min(deadlineAt, Date.now() + 300),
+      residentLivenessDeadlineAt(deadlineAt),
     );
     if (liveness === 'live') {
       const ping = await ipc.pingResident(context, existing);

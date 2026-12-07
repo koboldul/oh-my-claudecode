@@ -2,14 +2,14 @@ import { closeSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFil
 import { basename, dirname, join, resolve } from 'path';
 import { randomUUID } from 'crypto';
 import { spawnSync } from 'child_process';
-import { createRequire } from 'module';
+import hookSqlite from './hook-sqlite.cjs';
+import processIdentity from './process-identity.cjs';
 import { normalizeProcessStartIdentity } from '../../templates/hooks/lib/process-start-identity.mjs';
 
-const require = createRequire(import.meta.url);
+const { openHookDb, sqliteContention } = hookSqlite;
 const SQLITE_NATIVE_BINDING = 'better_sqlite3.node';
 const SQLITE_NATIVE_BINDING_REMEDIATION =
   'Run `npm rebuild better-sqlite3` in the OMC plugin directory, then restart Claude Code.';
-let Database = null;
 let sqliteBindingLoadError = null;
 
 function errorMessage(error) {
@@ -20,19 +20,6 @@ function nativeBindingDiagnostic(detail) {
   const normalizedDetail = detail?.split(/\r?\n/, 1)[0].replace(/\s+/g, ' ').trim().slice(0, 240);
   const suffix = normalizedDetail ? ` Loader error: ${normalizedDetail}` : '';
   return `better-sqlite3 native binding (${SQLITE_NATIVE_BINDING}) is unavailable. State mutation is using the file-lock fallback. ${SQLITE_NATIVE_BINDING_REMEDIATION}${suffix}`;
-}
-
-function isNativeBindingError(error) {
-  return /better[_-]sqlite3(?:\.node)?|bindings(?:\.js)?|MODULE_NOT_FOUND|NODE_MODULE_VERSION|did not self-register|Could not locate the bindings file/i.test(errorMessage(error));
-}
-
-try {
-  const loaded = require('better-sqlite3');
-  const candidate = typeof loaded === 'function' ? loaded : loaded?.default;
-  if (typeof candidate !== 'function') throw new Error('better-sqlite3 did not export a Database constructor');
-  Database = candidate;
-} catch (error) {
-  sqliteBindingLoadError = nativeBindingDiagnostic(errorMessage(error));
 }
 
 const localLocks = new Map();
@@ -48,14 +35,17 @@ function wallClockNowMs(testHooks) {
   return typeof testHooks?.nowMs === 'function' ? testHooks.nowMs() : Date.now();
 }
 
-function startProcessIdentity(pid, timeoutMs, testHooks) {
+function startProcessIdentity(pid, timeoutMs, testHooks, stillRelevant) {
   return typeof testHooks?.processStartIdentity === 'function'
     ? testHooks.processStartIdentity(pid, timeoutMs)
-    : processStartIdentity(pid, timeoutMs);
+    : processStartIdentity(pid, timeoutMs, stillRelevant);
 }
 
-function ownProcessStartIdentity(timeoutMs = 3000, testHooks) {
-  if (process.env.NODE_ENV === 'test' && process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(process.pid)) return null;
+function ownProcessStartIdentity(timeoutMs = 3000, testHooks, selfProbeHint, operationDeadline) {
+  if (process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(process.pid) ||
+      process.env.OMC_TEST_FILE_LOCK_PROCESS_START_UNKNOWN_PID === String(process.pid)) return null;
+  if (typeof testHooks?.processStartIdentity === 'function') return startProcessIdentity(process.pid, timeoutMs, testHooks);
+  if (process.platform === 'win32') return processIdentity.readSelfSync(timeoutMs, selfProbeHint, operationDeadline);
   if (ownIdentityCache === null) ownIdentityCache = startProcessIdentity(process.pid, timeoutMs, testHooks);
   return ownIdentityCache;
 }
@@ -71,11 +61,13 @@ function writeAllSync(fd, content, label) {
   if (fstatSync(fd).size !== bytes.length) throw new Error(`${label} size verification failed`);
 }
 
-export function processStartIdentity(pid, timeoutMs = 3000) {
-  if (process.env.NODE_ENV === 'test' && process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(pid)) return null;
+export function processStartIdentity(pid, timeoutMs = 3000, stillRelevant) {
+  if (process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(pid) ||
+      process.env.OMC_TEST_FILE_LOCK_PROCESS_START_UNKNOWN_PID === String(pid)) return null;
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   // Only our own process lifetime is immutable; external PIDs must be re-probed.
   if (pid === process.pid && ownIdentityCache !== null) return ownIdentityCache;
+  if (pid === process.pid && process.platform === 'win32') return processIdentity.readSelfSync(timeoutMs);
   // ESRCH proves absence without spending the bounded exact-identity probe.
   // Permission failures and every other result still fail closed below.
   if (pid !== process.pid) {
@@ -108,26 +100,7 @@ export function processStartIdentity(pid, timeoutMs = 3000) {
     } catch {}
   }
   if (process.platform === 'win32') {
-    if (timeoutMs <= 0) return null;
-    const startedAt = process.hrtime.bigint();
-    // PowerShell Core starts faster when installed; Windows PowerShell remains
-    // the compatibility fallback and shares the same monotonic timeout.
-    for (const executable of ['pwsh', 'powershell']) {
-      const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
-      const remainingMs = Math.floor(Math.min(3000, timeoutMs - elapsedMs));
-      if (remainingMs <= 0) break;
-      try {
-        const result = spawnSync(executable, [
-          '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-          `$p = [System.Diagnostics.Process]::GetProcessById(${pid}); if ($p) { $p.StartTime.ToUniversalTime().Ticks }`,
-        ], { encoding: 'utf8', timeout: remainingMs, windowsHide: true });
-        const ticks = result.status === 0 ? result.stdout.trim().match(/^\d+$/)?.[0] : null;
-        if (ticks) return `ticks:${ticks}`;
-        if (result.error?.code !== 'ENOENT') break;
-      } catch {
-        break;
-      }
-    }
+    return processIdentity.probeProcessSync(pid, timeoutMs, stillRelevant);
   }
   try {
     process.kill(pid, 0);
@@ -178,9 +151,9 @@ function readOwner(path) {
   }
 }
 
-function ownerLive(owner, timeoutMs = 3000, testHooks) {
+function ownerLive(owner, timeoutMs = 3000, testHooks, stillRelevant) {
   if (owner.version === 0) {
-    const identity = startProcessIdentity(owner.pid, timeoutMs, testHooks);
+    const identity = startProcessIdentity(owner.pid, timeoutMs, testHooks, stillRelevant);
     if (identity === 'absent') return false;
     if (identity === null) return null;
     const startedAt = processStartTimestamp(owner.pid, identity);
@@ -191,7 +164,7 @@ function ownerLive(owner, timeoutMs = 3000, testHooks) {
     // beyond that uncertainty proves PID reuse.
     return startedAt - owner.timestamp <= uncertainty;
   }
-  const current = startProcessIdentity(owner.pid, timeoutMs, testHooks);
+  const current = startProcessIdentity(owner.pid, timeoutMs, testHooks, stillRelevant);
   return current === null ? null : current === 'absent' ? false :
     normalizeProcessStartIdentity(current) === normalizeProcessStartIdentity(owner.processStart);
 }
@@ -369,42 +342,43 @@ function publishOwner(path, owner) {
   }
 }
 
-function openMutationDb(lockPath, bypassTestOverride = false, busyTimeoutMs = 2000) {
+function openMutationDb(lockPath, bypassTestOverride = false, busyTimeoutMs = 2000, operationDeadline = null) {
   // The flock simulation describes a host without the external flock binary,
   // not a host without SQLite. A caller that explicitly opts out of the
   // simulation (the emergency recovery claim) must still get the SQLite
   // backend, otherwise it retries into an 'unverifiable' failure and recovery
   // reports false with a perfectly healthy binding.
-  if ((!bypassTestOverride && stateFileLockingTestOverride() === false) || !Database) return null;
+  if (!bypassTestOverride && stateFileLockingTestOverride() === false) return { kind: 'capability-unavailable' };
   let db = null;
   try {
     const dbPath = mutationDbPath(lockPath);
     for (const sidecar of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
       try {
         const stats = statSync(sidecar);
-        if (!stats.isFile() || stats.nlink !== 1) return null;
+        if (!stats.isFile() || stats.nlink !== 1) return { kind: 'unverifiable' };
       } catch (error) {
-        if (error?.code !== 'ENOENT') return null;
+        if (error?.code !== 'ENOENT') return { kind: 'unverifiable' };
       }
     }
-    db = new Database(dbPath);
-    const timeout = Number.isFinite(busyTimeoutMs) ? Math.max(0, Math.floor(busyTimeoutMs)) : 2000;
-    db.pragma(`busy_timeout = ${timeout}`);
-    db.pragma('journal_mode = WAL');
-    db.exec('CREATE TABLE IF NOT EXISTS state_mutation_locks (lock_key TEXT PRIMARY KEY, version INTEGER NOT NULL, pid INTEGER NOT NULL, process_start TEXT NOT NULL, created_at TEXT NOT NULL, nonce TEXT NOT NULL)');
-    return db;
-  } catch (error) {
-    if (error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED') {
-      try { db?.close(); } catch {}
-      recordFailure('contention');
-      return null;
+    const opened = openHookDb(dbPath, { timeoutMs: busyTimeoutMs, deadlineNs: operationDeadline });
+    if (opened.kind !== 'opened') {
+      if (opened.kind === 'capability-unavailable') sqliteBindingLoadError = nativeBindingDiagnostic(errorMessage(opened.cause));
+      return opened;
     }
-    const detail = isNativeBindingError(error)
-      ? errorMessage(error)
-      : `SQLite backend initialization failed: ${errorMessage(error)}`;
-    sqliteBindingLoadError = nativeBindingDiagnostic(detail);
+    db = opened.db;
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) { db.close(); return { kind: 'expired' }; }
+    db.pragma(`busy_timeout = ${boundedBusyTimeoutMs(busyTimeoutMs, operationDeadline)}`);
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) { db.close(); return { kind: 'expired' }; }
+    db.pragma('journal_mode = WAL');
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) { db.close(); return { kind: 'expired' }; }
+    db.pragma(`busy_timeout = ${boundedBusyTimeoutMs(busyTimeoutMs, operationDeadline)}`);
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) { db.close(); return { kind: 'expired' }; }
+    db.exec('CREATE TABLE IF NOT EXISTS state_mutation_locks (lock_key TEXT PRIMARY KEY, version INTEGER NOT NULL, pid INTEGER NOT NULL, process_start TEXT NOT NULL, created_at TEXT NOT NULL, nonce TEXT NOT NULL)');
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) { db.close(); return { kind: 'expired' }; }
+    return { kind: 'opened', db };
+  } catch (error) {
     try { db?.close(); } catch {}
-    return null;
+    return { kind: sqliteContention(error) ? 'contention' : 'unverifiable' };
   }
 }
 
@@ -491,16 +465,20 @@ function processProbeDeadlineAfter(timeoutMs, testHooks) {
 }
 
 function operationDeadlineAfter(timeoutMs) {
-  if (!Number.isFinite(timeoutMs)) return null;
-  return process.hrtime.bigint() + BigInt(Math.floor(Math.max(0, timeoutMs) * 1_000_000));
+  const runnerDeadline = process.env.OMC_RUNNER_PROCESS_IDENTITY === '1' || process.env.OMC_RUNNER_HOST_DELIVERY_ACK === '1'
+    ? Number(process.env.OMC_RUNNER_HOST_DELIVERY_DEADLINE_AT) : NaN;
+  const effective = Number.isSafeInteger(runnerDeadline) && runnerDeadline > 0
+    ? Math.min(timeoutMs, Math.max(0, runnerDeadline - Date.now())) : timeoutMs;
+  if (!Number.isFinite(effective)) return null;
+  return process.hrtime.bigint() + BigInt(Math.floor(Math.max(0, effective) * 1_000_000));
 }
 
-function acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks) {
+function acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks, selfProbeHint) {
   // This publication is also checked by SQLite contenders, so mixed backend
   // processes still serialize on one exact owner artifact.
   lastLockFailureDetail = null;
   const key = canonicalKey(lockPath);
-  const processStart = ownProcessStartIdentity(remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks), testHooks);
+  const processStart = ownProcessStartIdentity(remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks), testHooks, selfProbeHint, operationDeadline);
   if (!processStart || processStart === 'absent') {
     recordFailure('unverifiable');
     return null;
@@ -557,14 +535,12 @@ function acquireFileLock(lockPath, attempts, processProbeDeadline, operationDead
       const recheck = ownerArtifactIdentity(lockPath);
       if (!recheck || !sameArtifactIdentity(recheck, identity)) continue;
       const live = ownerLive(existing, remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks), testHooks);
-      if (live === null) {
-        recordFailure('unverifiable');
-        return null;
-      }
-      if (live) {
-        recordFailure('contention');
+      if (live !== false) {
+        recordFailure(live === null ? 'unverifiable' : 'contention');
         if (attempt + 1 < attempts) {
-          const remainingMs = remainingOperationTimeoutMs(operationDeadline);
+          const remainingMs = live === null
+            ? remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks)
+            : remainingOperationTimeoutMs(operationDeadline);
           if (remainingMs <= 0) return null;
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10, Math.floor(remainingMs)));
           continue;
@@ -583,12 +559,15 @@ function acquireFileLock(lockPath, attempts, processProbeDeadline, operationDead
 }
 
 /** Optional deterministic probe hooks are honored only for NODE_ENV=test. */
-export function acquireStateFileLockSync(filePath, attempts = 50, requireExclusive = false, bypassTestOverride = false, busyTimeoutMs = 2000, processProbeTimeoutMs = 3000, overallTimeoutMs = Infinity, testHooks) {
-  return acquireStateFileLockAtPathSync(`${filePath}.mutation.lock`, attempts, requireExclusive, bypassTestOverride, busyTimeoutMs, processProbeTimeoutMs, overallTimeoutMs, testHooks);
+export function acquireStateFileLockSync(filePath, attempts = 50, requireExclusive = false, bypassTestOverride = false, busyTimeoutMs = 2000, processProbeTimeoutMs = 3000, overallTimeoutMs = Infinity, testHooks, selfProbeHint, absoluteDeadlineNs) {
+  return acquireStateFileLockAtPathSync(`${filePath}.mutation.lock`, attempts, requireExclusive, bypassTestOverride, busyTimeoutMs, processProbeTimeoutMs, overallTimeoutMs, testHooks, selfProbeHint, absoluteDeadlineNs);
 }
 
-export function acquireStateFileLockAtPathSync(lockPath, attempts = 50, requireExclusive = false, bypassTestOverride = false, busyTimeoutMs = 2000, processProbeTimeoutMs = 3000, overallTimeoutMs = Infinity, testHooks) {
+export function acquireStateFileLockAtPathSync(lockPath, attempts = 50, requireExclusive = false, bypassTestOverride = false, busyTimeoutMs = 2000, processProbeTimeoutMs = 3000, overallTimeoutMs = Infinity, testHooks, selfProbeHint, absoluteDeadlineNs) {
   const activeTestHooks = process.env.NODE_ENV === 'test' ? testHooks : undefined;
+  const deadline = operationDeadlineAfter(overallTimeoutMs);
+  const operationDeadline = typeof absoluteDeadlineNs === 'bigint' && (deadline === null || absoluteDeadlineNs < deadline)
+    ? absoluteDeadlineNs : deadline;
   return acquireStateFileLockAtPathWithDeadline(
     lockPath,
     attempts,
@@ -596,12 +575,13 @@ export function acquireStateFileLockAtPathSync(lockPath, attempts = 50, requireE
     bypassTestOverride,
     busyTimeoutMs,
     processProbeDeadlineAfter(processProbeTimeoutMs, activeTestHooks),
-    operationDeadlineAfter(overallTimeoutMs),
+    operationDeadline,
     activeTestHooks,
+    selfProbeHint,
   );
 }
 
-function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclusive, bypassTestOverride, busyTimeoutMs, processProbeDeadline, operationDeadline, testHooks) {
+function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclusive, bypassTestOverride, busyTimeoutMs, processProbeDeadline, operationDeadline, testHooks, selfProbeHint) {
   lastLockFailureDetail = null;
   lastLockFailure = null;
   void requireExclusive;
@@ -632,6 +612,7 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
       processProbeDeadline,
       operationDeadline,
       testHooks,
+      selfProbeHint,
     );
   };
 
@@ -689,28 +670,27 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
     if (process.env.OMC_TEST_BETTER_SQLITE3_LOAD_FAILURE === '1') {
       sqliteBindingLoadError = nativeBindingDiagnostic('simulated native binding load failure');
     }
-    return acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks);
+    return acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks, selfProbeHint);
   }
 
   const openBusyTimeoutMs = boundedBusyTimeoutMs(busyTimeoutMs, operationDeadline);
   const openStartedAt = process.hrtime.bigint();
-  const db = openMutationDb(lockPath, bypassTestOverride, openBusyTimeoutMs);
-  if (!db) {
+  const opened = openMutationDb(lockPath, bypassTestOverride, openBusyTimeoutMs, operationDeadline);
+  if (opened.kind !== 'opened') {
     // Concurrent first-time setup (journal_mode/CREATE) can return SQLITE_BUSY
     // without running the busy handler; retry that while attempts remain. A BUSY
     // that waited out the busy timeout, or one on the last attempt, is terminal.
-    if (lastLockFailure === 'contention') {
+    if (opened.kind === 'contention') {
+      recordFailure('contention');
       return attempts > 1 && Number(process.hrtime.bigint() - openStartedAt) / 1_000_000 < openBusyTimeoutMs ? retryAcquisition() : null;
     }
-    if (sqliteBindingLoadError) return acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks);
-    if (attempts <= 1) {
-      recordFailure('unverifiable');
-      return null;
-    }
-    return retryAcquisition();
+    if (opened.kind === 'capability-unavailable') return acquireFileLock(lockPath, attempts, processProbeDeadline, operationDeadline, testHooks, selfProbeHint);
+    recordFailure(opened.kind === 'expired' ? 'contention' : 'unverifiable');
+    return null;
   }
+  const { db } = opened;
 
-  const processStart = ownProcessStartIdentity(remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks), testHooks);
+  const processStart = ownProcessStartIdentity(remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks), testHooks, selfProbeHint, operationDeadline);
   if (!processStart || processStart === 'absent') {
     try { db.close(); } catch {}
     if (attempts <= 1) {
@@ -727,9 +707,13 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
     createdAt: new Date().toISOString(),
     nonce: randomUUID(),
   };
-  const retry = code => code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || code === 'OMC_LOCK_PUBLICATION_RACE' || code === 'OMC_LOCK_RECLAIM_RACE';
+  const retry = error => Boolean(sqliteContention(error)) || error?.code === 'OMC_LOCK_PUBLICATION_RACE' || error?.code === 'OMC_LOCK_RECLAIM_RACE';
   try {
-    db.exec('BEGIN IMMEDIATE');
+    if (!beginWithinDeadline(db, busyTimeoutMs, operationDeadline)) {
+      db.close();
+      recordFailure('contention');
+      return null;
+    }
     const observedRow = mutationRowOwner(
       db.prepare('SELECT version, pid, process_start, created_at, nonce FROM state_mutation_locks WHERE lock_key = ?').get(key),
     );
@@ -743,10 +727,17 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
       // Issue #4727: probe outside BEGIN IMMEDIATE so Windows process identity
       // checks do not serialize every waiter behind a PowerShell invocation.
       db.exec('ROLLBACK');
+      db.pragma('busy_timeout = 0');
       const live = ownerLive(
         observedRow,
         remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks),
         testHooks,
+        () => {
+          const current = mutationRowOwner(
+            db.prepare('SELECT version, pid, process_start, created_at, nonce FROM state_mutation_locks WHERE lock_key = ?').get(key),
+          );
+          return current !== null && current !== 'absent' && sameOwner(current, observedRow);
+        },
       );
       if (live === null) {
         db.close();
@@ -833,6 +824,12 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
         observedArtifact.owner,
         remainingProcessProbeMs(processProbeDeadline, operationDeadline, testHooks),
         testHooks,
+        () => {
+          const current = ownerArtifactSnapshot(lockPath);
+          return current.status === 'present'
+            && sameOwner(current.owner, observedArtifact.owner)
+            && sameArtifactIdentity(current.identity, observedArtifact.identity);
+        },
       );
       if (live === null) {
         db.close();
@@ -898,6 +895,12 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
       }
     }
 
+    if (remainingOperationTimeoutMs(operationDeadline) <= 0) {
+      db.exec('ROLLBACK');
+      db.close();
+      recordFailure('contention');
+      return null;
+    }
     db.prepare('INSERT INTO state_mutation_locks (lock_key, version, pid, process_start, created_at, nonce) VALUES (?, 1, ?, ?, ?, ?)').run(key, owner.pid, owner.processStart, owner.createdAt, owner.nonce);
     if (!publishOwner(lockPath, owner)) {
       db.exec('ROLLBACK');
@@ -920,11 +923,10 @@ function acquireStateFileLockAtPathWithDeadline(lockPath, attempts, requireExclu
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch {}
     try { db.close(); } catch {}
-    if (isNativeBindingError(error)) sqliteBindingLoadError = nativeBindingDiagnostic(errorMessage(error));
-    if (retry(error?.code) && attempts > 1) {
+    if (retry(error) && attempts > 1) {
       return retryAcquisition();
     }
-    recordFailure(error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED' ? 'contention' : 'unverifiable');
+    recordFailure(sqliteContention(error) ? 'contention' : 'unverifiable');
     return null;
   }
 }
@@ -975,7 +977,7 @@ export function releaseStateFileLockSync(lock, operationDeadline = undefined) {
     return true;
   } catch (error) {
     try { lock.db.exec('ROLLBACK'); } catch {}
-    if (error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED') {
+    if (sqliteContention(error)) {
       // Keep local ownership so a later same-process acquisition can retry the
       // release instead of leaving a live row that blocks the state path.
       lock.depth = 0;

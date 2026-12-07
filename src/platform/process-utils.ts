@@ -4,7 +4,10 @@
  */
 
 import { execFileSync, execFile, spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
+import { createRequire } from 'module';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import * as fsPromises from 'fs/promises';
 import {
@@ -12,6 +15,30 @@ import {
 } from '../../templates/hooks/lib/process-start-identity.mjs';
 
 const execFileAsync = promisify(execFile);
+
+interface ProcessIdentityAuthority {
+  readSelfSync(remainingMs?: number): string | null;
+  warmSelf(options?: CurrentProcessIdentityWarmOptions): Promise<string | null>;
+  acquireProbePermitSync(remainingMs: number): { release(): void } | null;
+  acquireProbePermit(options: CurrentProcessIdentityWarmOptions): Promise<{ release(): void } | null>;
+}
+
+const requireProcessIdentity = createRequire(
+  import.meta.url || (typeof __filename === 'string' ? __filename : process.cwd() + '/'),
+);
+const processIdentityDirectory = dirname(
+  import.meta.url ? fileURLToPath(import.meta.url) : __filename,
+);
+const defaultProcessIdentity = resolve(processIdentityDirectory, '../../scripts/lib/process-identity.cjs');
+const processIdentityPath = [
+  resolve(processIdentityDirectory, '../scripts/lib/process-identity.cjs'),
+  defaultProcessIdentity,
+  resolve(processIdentityDirectory, '../../../scripts/lib/process-identity.cjs'),
+].find(existsSync) ?? defaultProcessIdentity;
+
+function processIdentityAuthority(): ProcessIdentityAuthority {
+  return requireProcessIdentity(processIdentityPath) as ProcessIdentityAuthority;
+}
 
 export interface OwnedProcessGroup {
   pid: number;
@@ -272,7 +299,7 @@ export function getProcessStartIdentitySync(
   ) {
     return null;
   }
-  if (pid === process.pid && currentProcessStartIdentitySync !== undefined) {
+  if (pid === process.pid && process.platform !== 'win32' && currentProcessStartIdentitySync !== undefined) {
     return currentProcessStartIdentitySync;
   }
 
@@ -313,7 +340,16 @@ export function getProcessStartIdentitySync(
       identity = isProcessAlive(pid) ? null : 'absent';
     }
   } else if (process.platform === 'win32') {
+    if (pid === process.pid) {
+      const raw = processIdentityAuthority().readSelfSync(5000);
+      return raw ? canonicalSyncIdentityFromTicks(raw) ?? null : null;
+    }
+    const startedAt = process.hrtime.bigint();
+    const permit = processIdentityAuthority().acquireProbePermitSync(5000);
+    if (!permit) return null;
     try {
+      const remaining = Math.floor(5000 - Number(process.hrtime.bigint() - startedAt) / 1_000_000);
+      if (remaining <= 0) return null;
       const stdout = execFileSync(
         'powershell',
         [
@@ -327,13 +363,15 @@ export function getProcessStartIdentitySync(
         {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 5000,
+          timeout: remaining,
           windowsHide: true,
         },
       );
       identity = parseWindowsProcessStartIdentity(stdout) ?? null;
     } catch {
       try {
+        const remaining = Math.floor(5000 - Number(process.hrtime.bigint() - startedAt) / 1_000_000);
+        if (remaining <= 0) return null;
         const stdout = execFileSync(
           'wmic',
           [
@@ -347,7 +385,7 @@ export function getProcessStartIdentitySync(
           {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
-            timeout: 1000,
+            timeout: Math.min(1000, remaining),
             windowsHide: true,
           },
         );
@@ -355,11 +393,14 @@ export function getProcessStartIdentitySync(
       } catch {
         identity = isProcessAlive(pid) ? null : 'absent';
       }
+    } finally {
+      permit.release();
     }
   }
 
   if (
     pid === process.pid
+    && process.platform !== 'win32'
     && identity !== null
     && identity !== 'absent'
   ) {
@@ -624,102 +665,81 @@ function canonicalSyncIdentityFromTicks(identity: string): string | undefined {
   return authority?.exact ? authority.normalized : undefined;
 }
 
-async function queryCurrentProcessStartIdentityFromRunner(): Promise<string | null> {
-  // The host helper constructs its request from process.pid; callers cannot
-  // provide either the target PID or the returned identity.
-  const moduleUrl = new URL(
-    '../../scripts/lib/host-delivery-ack.mjs',
-    import.meta.url,
-  ).href;
-  const hostModule: unknown = await import(moduleUrl);
-  if (typeof hostModule !== 'object' || hostModule === null) return null;
-
-  const observeHostDeliveryAbort = Reflect.get(
-    hostModule,
-    'observeHostDeliveryAbort',
-  );
-  if (typeof observeHostDeliveryAbort !== 'function') return null;
-
-  const observer: unknown = await Reflect.apply(
-    observeHostDeliveryAbort,
-    hostModule,
-    [],
-  );
-  if (typeof observer !== 'object' || observer === null) return null;
-
-  const queryCurrentProcessStartIdentity = Reflect.get(
-    observer,
-    'queryCurrentProcessStartIdentity',
-  );
-  const close = Reflect.get(observer, 'close');
-  if (typeof queryCurrentProcessStartIdentity !== 'function') {
-    if (typeof close === 'function') Reflect.apply(close, observer, []);
-    return null;
-  }
-
-  try {
-    const identity: unknown = await Reflect.apply(
-      queryCurrentProcessStartIdentity,
-      observer,
-      [],
-    );
-    return typeof identity === 'string' ? identity : null;
-  } finally {
-    if (typeof close === 'function') Reflect.apply(close, observer, []);
-  }
-}
-
 function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new Error('process identity warm-up aborted');
 }
 
-function execFileForIdentity(
+async function execFileForIdentity(
   command: string,
   args: readonly string[],
   timeoutMs: number,
   signal?: AbortSignal,
   onProbeSpawn?: (pid: number) => void,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(abortReason(signal));
-      return;
-    }
-
-    let child;
-    try {
-      child = execFile(
-        command,
-        [...args],
-        {
-          encoding: 'utf8',
-          signal,
-          timeout: Math.max(1, Math.floor(timeoutMs)),
-          windowsHide: true,
-        },
-        (error, stdout) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve(stdout);
-        },
-      );
-    } catch (error) {
-      reject(error);
-      return;
-    }
-
-    if (Number.isInteger(child.pid) && child.pid! > 0) {
-      try {
-        onProbeSpawn?.(child.pid!);
-      } catch {
-        // Observability must not affect the authoritative identity probe.
-      }
-    }
+  const startedAt = process.hrtime.bigint();
+  const permit = await processIdentityAuthority().acquireProbePermit({
+    deadlineAt: Date.now() + timeoutMs,
+    signal,
   });
+  if (!permit) {
+    if (signal?.aborted) throw abortReason(signal);
+    throw new Error('process identity probe admission unavailable');
+  }
+  try {
+    if (signal?.aborted) throw abortReason(signal);
+    const remaining = Math.floor(timeoutMs - Number(process.hrtime.bigint() - startedAt) / 1_000_000);
+    if (remaining <= 0) throw new Error('process identity probe deadline elapsed');
+    return await new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortReason(signal));
+        return;
+      }
+
+      let child;
+      let closed = false;
+      let outcome: { error: Error | null; stdout: string } | undefined;
+      const finish = () => {
+        if (!closed || !outcome) return;
+        if (outcome.error) reject(outcome.error);
+        else resolve(outcome.stdout);
+      };
+      try {
+        child = execFile(
+          command,
+          [...args],
+          {
+            encoding: 'utf8',
+            signal,
+            timeout: remaining,
+            windowsHide: true,
+          },
+          (error, stdout) => {
+            outcome = { error, stdout };
+            finish();
+          },
+        );
+        child.once('close', () => {
+          closed = true;
+          finish();
+        });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+
+      if (Number.isInteger(child.pid) && child.pid! > 0) {
+        try {
+          onProbeSpawn?.(child.pid!);
+        } catch {
+          // Observability must not affect the authoritative identity probe.
+        }
+      }
+    });
+  } finally {
+    permit.release();
+  }
 }
 
 async function getProcessStartIdentityWindows(
@@ -786,7 +806,6 @@ export async function warmCurrentProcessStartIdentitySyncCache(
 ): Promise<boolean> {
   if (currentProcessIdentityProbeDisabled()) return false;
   if (options.signal?.aborted) throw abortReason(options.signal);
-  if (currentProcessStartIdentitySync !== undefined) return true;
   if (isDeadlineExceeded(options.deadlineAt)) return false;
 
   if (process.platform !== 'win32') {
@@ -794,23 +813,12 @@ export async function warmCurrentProcessStartIdentitySyncCache(
     return identity !== null && identity !== 'absent';
   }
 
-  const identity =
-    process.env.OMC_RUNNER_HOST_DELIVERY_ACK === '1'
-      ? await queryCurrentProcessStartIdentityFromRunner()
-      : await getProcessStartIdentityWindows(
-          process.pid,
-          options.deadlineAt,
-          options.signal,
-          options.onProbeSpawn,
-        );
+  const identity = await processIdentityAuthority().warmSelf(options);
   if (options.signal?.aborted) throw abortReason(options.signal);
   if (currentProcessIdentityProbeDisabled()) return false;
   if (!identity) return false;
 
-  const canonicalIdentity = canonicalSyncIdentityFromTicks(identity);
-  if (!canonicalIdentity) return false;
-  currentProcessStartIdentitySync = canonicalIdentity;
-  return true;
+  return Boolean(canonicalSyncIdentityFromTicks(identity));
 }
 
 /** Stable PID-reuse identity suitable for a durable worker manifest. */
@@ -818,7 +826,11 @@ export async function getProcessStartIdentity(pid: number, deadlineAt?: number):
   if (!Number.isInteger(pid) || pid <= 0 || isDeadlineExceeded(deadlineAt)) return null;
   // The durable Windows API is ticks-based. The current-process sync cache has
   // a distinct microsecond lease encoding and must never escape through it.
-  if (process.platform === 'win32') return getProcessStartIdentityWindows(pid, deadlineAt);
+  if (process.platform === 'win32') {
+    return pid === process.pid
+      ? processIdentityAuthority().warmSelf({ deadlineAt })
+      : getProcessStartIdentityWindows(pid, deadlineAt);
+  }
 
   const synchronousIdentity = getProcessStartIdentitySync(pid);
   if (synchronousIdentity === 'absent') return null;

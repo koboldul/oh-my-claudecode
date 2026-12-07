@@ -5,7 +5,7 @@ import type { FinalizedPreToolReduction, PreToolBatchPlan, PreToolEffectCommitRe
  * Add post-commit advisory context and choose the Claude-only compatibility
  * presentation without mutating the canonical reduction.
  */
-export declare function finalizePreToolReduction(plan: PreToolBatchPlan, reduction: HookReduction, commitReport: PreToolEffectCommitReport): FinalizedPreToolReduction;
+export declare function finalizePreToolReduction(plan: PreToolBatchPlan, reduction: HookReduction, commitReport: PreToolEffectCommitReport, extraContexts?: readonly string[]): FinalizedPreToolReduction;
 /**
  * Copilot uses the canonical host encoder. Claude uses the explicit legacy
  * presentation selected above so silent and raw-block variants stay exact.

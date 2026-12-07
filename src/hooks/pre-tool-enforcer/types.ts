@@ -186,6 +186,7 @@ export interface PreToolBatchSnapshot {
   readonly modelRouting: PreToolModelRoutingSnapshot;
   readonly transcript: PreToolTranscriptSnapshot;
   readonly ultragoal: PreToolUltragoalSnapshot;
+  readonly jevUltragoalExemptions?: readonly string[];
   readonly forceDelegation: ForceDelegationConfig | null;
   readonly forceDelegationLedger: VirtualForceDelegationLedger;
   readonly advisoryThrottle: AdvisoryThrottleSnapshot;
@@ -326,6 +327,7 @@ export interface PreToolCallPlan {
   readonly evaluation: HookEvaluation;
   readonly legacyPresentation: LegacyPresentation;
   readonly nextForceDelegationLedger: VirtualForceDelegationLedger;
+  readonly denialGuard?: string;
   readonly advisoryCandidate?: AdvisoryCandidate;
   readonly jevObservations?: PreToolJevObservations;
 }

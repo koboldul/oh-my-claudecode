@@ -5,7 +5,6 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -22,9 +21,12 @@ const ipc = require('./lib/session-end-ipc.cjs');
 const BOOTSTRAP_ARG = '--bootstrap';
 const PROCESSING_RETRY_MS = 250;
 const PROCESSING_RETRY_TRANSITION_ATTEMPTS = 8;
+// Keep this above the connect + ACK timeout (25ms + 75ms) if that bound changes.
+const READY_RECOVERY_GRACE_MS = 250;
 const RECOVERY_SCAN_MS = 1_000;
 const MANIFEST_SCAN_MS = 500;
-const ADMISSION_IDLE_MS = 1_000;
+const ADMISSION_IDLE_MS = process.platform === 'win32' ? 2_000 : 1_000;
+const RECOVERED_ADMISSION_IDLE_MS = 250;
 const MAX_LIFETIME_MS = 12 * 60 * 60 * 1000;
 const REPLAY_NONCE_LIMIT = 1_024;
 const REPLAY_NONCE_TTL_MS = 60_000;
@@ -32,6 +34,8 @@ const validEnvironmentKeys = new Set([
   ...ipc.ENV_DELTA_KEYS,
   ...ipc.TEST_ENV_DELTA_KEYS,
 ]);
+
+const yieldResidentEventLoop = () => new Promise(resolve => setImmediate(resolve));
 
 function readBootstrap() {
   const index = process.argv.indexOf(BOOTSTRAP_ARG);
@@ -216,16 +220,37 @@ function readClaim(paths) {
   }
 }
 
-function claimFrame(context, request, paths, owner) {
-  if (readDone(paths, request)) {
+function eventDedupKey(request) {
+  return `${request.producer}\0${request.eventId}\0${request.rawDigest}`;
+}
+
+function claimFrame(context, request, paths, owner, tracking = {}) {
+  const key = eventDedupKey(request);
+  if (tracking.completedEvents?.has(key) || readDone(paths, request)) {
+    tracking.completedEvents?.add(key);
     try {
-      if (existsSync(paths.readyPath)) unlinkSync(paths.readyPath);
+      if (existsSync(paths.readyPath)) {
+        const frame = ipc.readSpoolFrame(paths.readyPath);
+        if (frameMatchesRequest(frame, request, context)) {
+          unlinkSync(paths.readyPath);
+        }
+      }
       if (existsSync(paths.processingPath)) unlinkSync(paths.processingPath);
       if (existsSync(paths.claimPath)) unlinkSync(paths.claimPath);
     } catch {
       // The manifest/done tombstone remains authoritative.
     }
     return { status: 'done' };
+  }
+
+  const inFlight = tracking.inFlightEvents?.get(key);
+  if (inFlight && inFlight.request.spool !== request.spool) {
+    const frame = ipc.readSpoolFrame(paths.readyPath);
+    if (!frameMatchesRequest(frame, request, context)) {
+      throw new Error('ready SessionEnd frame mismatch');
+    }
+    try { unlinkSync(paths.readyPath); } catch { /* best effort */ }
+    return { status: 'processing', duplicateOf: inFlight };
   }
 
   if (existsSync(paths.processingPath)) {
@@ -248,35 +273,57 @@ function claimFrame(context, request, paths, owner) {
   if (!frameMatchesRequest(frame, request, context)) {
     throw new Error('ready SessionEnd frame mismatch');
   }
-  renameSync(paths.readyPath, paths.processingPath);
+  ipc.renameSyncWithRetry(paths.readyPath, paths.processingPath);
   ipc.fsyncDirectory(context.processingDir);
-  const priorClaim = readClaim(paths);
-  const attempts = Number.isInteger(priorClaim?.attempts)
-    ? priorClaim.attempts + 1
-    : 1;
-  ipc.atomicWritePrivateJson(paths.claimPath, {
-    v: ipc.PROTOCOL_VERSION,
-    instanceId: owner.instanceId,
-    pid: process.pid,
-    processStartIdentity: owner.processStartIdentity,
-    eventId: request.eventId,
-    rawDigest: request.rawDigest,
-    producer: request.producer,
-    spool: request.spool,
-    claimedAt: Date.now(),
-    attempts,
-  });
+  let claim;
+  try {
+    let priorClaim;
+    try {
+      priorClaim = ipc.readPrivateJson(paths.claimPath, ipc.MAX_HEADER_BYTES);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const attempts = Number.isInteger(priorClaim?.attempts)
+      ? priorClaim.attempts + 1
+      : 1;
+    claim = {
+      v: ipc.PROTOCOL_VERSION,
+      instanceId: owner.instanceId,
+      pid: process.pid,
+      processStartIdentity: owner.processStartIdentity,
+      eventId: request.eventId,
+      rawDigest: request.rawDigest,
+      producer: request.producer,
+      spool: request.spool,
+      claimedAt: Date.now(),
+      attempts,
+    };
+    ipc.atomicWritePrivateJson(paths.claimPath, claim, {
+      skipEnsureDir: true,
+    });
+  } catch (error) {
+    try {
+      if (!existsSync(paths.readyPath)) {
+        ipc.renameSyncWithRetry(paths.processingPath, paths.readyPath);
+        ipc.fsyncDirectory(context.readyDir);
+      }
+    } catch {
+      // The processing frame remains durable if rollback also fails.
+    }
+    throw error;
+  }
   return {
     status: 'claimed',
     work: {
       request,
       paths,
       envDelta: owner.envDelta,
+      claim,
     },
   };
 }
 
-function finishClaim(context, work, admission) {
+function finishClaim(context, work, admission, inMemoryEnvDeltas, tracking = {}) {
   ipc.atomicWritePrivateJson(work.paths.donePath, {
     v: ipc.PROTOCOL_VERSION,
     eventId: work.request.eventId,
@@ -287,35 +334,88 @@ function finishClaim(context, work, admission) {
     admittedAt: Date.now(),
     manifestDirectory: admission?.directory ?? context.worktreeRoot,
     manifestSessionId: admission?.sessionId ?? context.sessionId,
-  });
+  }, { skipEnsureDir: true });
+  const key = eventDedupKey(work.request);
+  tracking.inFlightEvents?.delete(key);
+  if (tracking.completedEvents) {
+    if (tracking.completedEvents.size >= ipc.MAX_DONE_TOMBSTONES) {
+      tracking.completedEvents.delete(tracking.completedEvents.values().next().value);
+    }
+    tracking.completedEvents.add(key);
+  }
   try { unlinkSync(work.paths.processingPath); } catch { /* tombstone is durable */ }
   try { unlinkSync(work.paths.claimPath); } catch { /* tombstone is durable */ }
   ipc.fsyncDirectory(context.processingDir);
   ipc.pruneDoneTombstones(context);
+  inMemoryEnvDeltas.delete(work.request.spool);
 }
 
-function returnClaimForRetry(context, work, error) {
-  const claim = readClaim(work.paths);
-  try {
-    ipc.atomicWritePrivateJson(work.paths.claimPath, {
-      ...claim,
-      failedAt: Date.now(),
-      lastError: error instanceof Error ? error.message.slice(0, 500) : 'unknown',
-    });
-  } catch {
-    // The processing frame still remains durable.
-  }
+function returnClaimForRetry(context, work, error, activeSpools, inMemoryEnvDeltas, tracking = {}) {
+  tracking.inFlightEvents?.delete(eventDedupKey(work.request));
+  const claim = readClaim(work.paths) ?? work.claim;
+  const failedAt = Date.now();
+  const lastError = error instanceof Error ? error.message.slice(0, 500) : 'unknown';
   const attempts = Number.isInteger(claim?.attempts) ? claim.attempts : 1;
-  if (attempts >= 3) return;
+  const writeFailureClaim = () => {
+    const latest = readClaim(work.paths) ?? claim;
+    if (
+      latest
+      && latest.attempts !== attempts
+    ) {
+      return true;
+    }
+    ipc.atomicWritePrivateJson(work.paths.claimPath, {
+      ...latest,
+      failedAt,
+      lastError,
+    }, { skipEnsureDir: true });
+    return true;
+  };
+  let claimPersisted = false;
+  try {
+    claimPersisted = writeFailureClaim();
+  } catch {
+    // Retry writing failure metadata below if a concurrent reader contended on Windows.
+  }
+  if (!claimPersisted) {
+    let persistRetries = PROCESSING_RETRY_TRANSITION_ATTEMPTS;
+    const retryPersistClaim = () => {
+      setTimeout(() => {
+        try {
+          if (
+            !activeSpools.has(work.request.spool)
+            && existsSync(work.paths.processingPath)
+          ) {
+            writeFailureClaim();
+          }
+        } catch {
+          persistRetries -= 1;
+          if (persistRetries > 0 && existsSync(work.paths.processingPath)) {
+            retryPersistClaim();
+          }
+        }
+      }, 50).unref();
+    };
+    retryPersistClaim();
+  }
+  if (attempts >= 3) {
+    inMemoryEnvDeltas.delete(work.request.spool);
+    return;
+  }
   let transitionsRemaining = PROCESSING_RETRY_TRANSITION_ATTEMPTS;
   const retryTransition = () => {
     setTimeout(() => {
       try {
+        const currentClaim = readClaim(work.paths);
         if (
-          existsSync(work.paths.processingPath)
+          !activeSpools.has(work.request.spool)
+          && currentClaim?.instanceId === claim?.instanceId
+          && currentClaim?.pid === process.pid
+          && currentClaim?.attempts === attempts
+          && existsSync(work.paths.processingPath)
           && !existsSync(work.paths.readyPath)
         ) {
-          renameSync(work.paths.processingPath, work.paths.readyPath);
+          ipc.renameSyncWithRetry(work.paths.processingPath, work.paths.readyPath);
           ipc.fsyncDirectory(context.readyDir);
         }
       } catch {
@@ -340,6 +440,8 @@ async function processClaim({
   sessionEndModule,
   workerModule,
   processStartIdentity,
+  inMemoryEnvDeltas,
+  tracking,
   hasQueuedAdmissions,
 }) {
   const frame = ipc.readSpoolFrame(work.paths.processingPath);
@@ -436,14 +538,17 @@ async function processClaim({
       if (failure) throw new Error(failure);
       if (!admission) throw new Error('SessionEnd admission produced no result');
 
+      await yieldResidentEventLoop();
       if (admission.admitted && !hasQueuedAdmissions()) {
         await workerModule.processSessionEndWorker({
           directory: admission.directory,
           sessionId: admission.sessionId,
           processStartIdentity,
+          yieldEventLoop: yieldResidentEventLoop,
         });
       }
-      finishClaim(context, work, admission);
+      await yieldResidentEventLoop();
+      finishClaim(context, work, admission, inMemoryEnvDeltas, tracking);
       if (!hasQueuedAdmissions()) {
         writeTestReceipt(
           'OMC_SESSION_END_TEST_WORKER_COMPLETION_FILE',
@@ -478,8 +583,16 @@ async function recoverProcessing(context, processUtils, currentIdentity) {
     const processingPath = join(context.processingDir, entry.name);
     const claimPath = `${processingPath}.claim.json`;
     let reclaim = false;
+    let claim;
     try {
-      const claim = ipc.readPrivateJson(claimPath, ipc.MAX_HEADER_BYTES);
+      claim = ipc.readPrivateJson(claimPath, ipc.MAX_HEADER_BYTES);
+      if (
+        Number.isInteger(claim.attempts)
+        && claim.attempts >= 3
+        && Number.isFinite(claim.failedAt)
+      ) {
+        continue;
+      }
       if (
         claim.pid === process.pid
         && claim.processStartIdentity === currentIdentity
@@ -489,7 +602,7 @@ async function recoverProcessing(context, processUtils, currentIdentity) {
         const liveness = await processUtils.isProcessIdentityLive(
           claim.pid,
           claim.processStartIdentity,
-          Date.now() + 500,
+          Date.now() + (process.platform === 'win32' ? 2_500 : 500),
         );
         reclaim = liveness === 'dead' || liveness === 'mismatch';
       }
@@ -503,9 +616,14 @@ async function recoverProcessing(context, processUtils, currentIdentity) {
     if (!reclaim) continue;
     const readyPath = join(context.readyDir, entry.name);
     try {
-      if (!existsSync(readyPath)) renameSync(processingPath, readyPath);
-      else unlinkSync(processingPath);
-      try { unlinkSync(claimPath); } catch { /* best effort */ }
+      if (!existsSync(readyPath)) ipc.renameSyncWithRetry(processingPath, readyPath);
+      else {
+        unlinkSync(processingPath);
+        claim = null;
+      }
+      if (!Number.isInteger(claim?.attempts) || !Number.isFinite(claim.failedAt)) {
+        try { unlinkSync(claimPath); } catch { /* best effort */ }
+      }
     } catch {
       // Leave ambiguous data untouched.
     }
@@ -550,7 +668,7 @@ async function main() {
   const runtime = loadHookRuntime({ pluginRoot: context.pluginRoot });
   const processStartIdentity = await processUtils.getProcessStartIdentity(
     process.pid,
-    Date.now() + 1_000,
+    Date.now() + (process.platform === 'win32' ? 2_500 : 1_000),
   );
   if (!processStartIdentity) {
     throw new Error('SessionEnd resident process identity unavailable');
@@ -560,41 +678,65 @@ async function main() {
   removeSocket(context.endpoint);
 
   const replayNonces = new Map();
+  const activeSpools = new Set();
+  const inMemoryEnvDeltas = new Map();
+  const inFlightEvents = new Map();
+  const completedEvents = new Set();
+  const tracking = { inFlightEvents, completedEvents };
   let activeConnections = 0;
   let activeWork = 0;
   let admissionTimer;
+  let startupReconcileTimer;
   let pendingWork = [];
   let shuttingDown = false;
   let processingQueue = Promise.resolve();
   let terminalSince;
   const startedAt = Date.now();
+  let lastIpcActivityAt = startedAt;
 
   const enqueue = work => {
     activeWork += 1;
     processingQueue = processingQueue
-      .then(() => processClaim({
-        context,
-        work,
-        runtime,
-        sessionEndModule,
-        workerModule,
-        processStartIdentity,
-        hasQueuedAdmissions: () => (
-          activeWork > 1
-          || pendingWork.length > 0
-          || admissionTimer !== undefined
-        ),
-      }))
+      .then(() => new Promise(resolve => setImmediate(resolve)))
+      .then(() => {
+        const key = eventDedupKey(work.request);
+        if (inFlightEvents.get(key) === work) inFlightEvents.delete(key);
+        work.envDelta = {
+          ...work.envDelta,
+          ...inMemoryEnvDeltas.get(work.request.spool),
+        };
+        return processClaim({
+          context,
+          work,
+          runtime,
+          sessionEndModule,
+          workerModule,
+          processStartIdentity,
+          inMemoryEnvDeltas,
+          tracking,
+          hasQueuedAdmissions: () => (
+            activeWork > 1
+            || pendingWork.length > 0
+            || admissionTimer !== undefined
+          ),
+        });
+      })
       .catch(error => {
-        returnClaimForRetry(context, work, error);
+        returnClaimForRetry(context, work, error, activeSpools, inMemoryEnvDeltas, tracking);
       })
       .finally(() => {
         activeWork -= 1;
+        activeSpools.delete(work.request.spool);
       });
   };
 
-  const scheduleAdmission = work => {
-    if (work) pendingWork.push(work);
+  const scheduleAdmission = (work, delayMs = ADMISSION_IDLE_MS) => {
+    if (work) {
+      if (activeSpools.has(work.request.spool)) return;
+      activeSpools.add(work.request.spool);
+      inFlightEvents.set(eventDedupKey(work.request), work);
+      pendingWork.push(work);
+    }
     if (pendingWork.length === 0) return;
     clearTimeout(admissionTimer);
     admissionTimer = setTimeout(() => {
@@ -602,26 +744,79 @@ async function main() {
       const readyWork = pendingWork;
       pendingWork = [];
       for (const item of readyWork) enqueue(item);
-    }, ADMISSION_IDLE_MS);
+    }, delayMs);
   };
 
-  const claimRecoveredReady = spoolName => {
+  const claimRecoveredReady = (spoolName, { ignoreGrace = false } = {}) => {
     try {
       ipc.validateSpoolName(spoolName);
+      if (activeSpools.has(spoolName)) return;
       const readyPath = join(context.readyDir, spoolName);
       const frame = ipc.readSpoolFrame(readyPath);
       const request = requestFromFrame(frame, context);
       request.spool = spoolName;
       request.instanceId = bootstrap.instanceId;
       const paths = ipc.spoolPaths(context, spoolName, request.eventId);
+      const frameAge = Date.now() - frame.header.createdAt;
+      if (
+        !ignoreGrace
+        && !existsSync(paths.claimPath)
+        && frameAge >= 0
+        && frameAge < READY_RECOVERY_GRACE_MS
+      ) {
+        return;
+      }
       const claimed = claimFrame(context, request, paths, {
         instanceId: bootstrap.instanceId,
         processStartIdentity,
-        envDelta: {},
-      });
-      scheduleAdmission(claimed.work);
+        envDelta: inMemoryEnvDeltas.get(spoolName) ?? {},
+      }, tracking);
+      if (claimed.status === 'done') inMemoryEnvDeltas.delete(spoolName);
+      scheduleAdmission(claimed.work, RECOVERED_ADMISSION_IDLE_MS);
     } catch {
       // Corrupt or foreign frames remain quarantined for bounded manual review.
+    }
+  };
+
+  const requeueFailedOwnedClaims = () => {
+    let entries;
+    try {
+      entries = readdirSync(context.processingDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (
+        !entry.isFile()
+        || entry.isSymbolicLink()
+        || !entry.name.endsWith('.frame')
+        || activeSpools.has(entry.name)
+      ) {
+        continue;
+      }
+      try {
+        ipc.validateSpoolName(entry.name);
+        const processingPath = join(context.processingDir, entry.name);
+        const readyPath = join(context.readyDir, entry.name);
+        const claim = ipc.readPrivateJson(
+          `${processingPath}.claim.json`,
+          ipc.MAX_HEADER_BYTES,
+        );
+        if (
+          claim.instanceId === bootstrap.instanceId
+          && claim.pid === process.pid
+          && Number.isFinite(claim.failedAt)
+          && Number.isInteger(claim.attempts)
+          && claim.attempts < 3
+          && Date.now() - claim.failedAt >= PROCESSING_RETRY_MS
+          && !existsSync(readyPath)
+        ) {
+          ipc.renameSyncWithRetry(processingPath, readyPath);
+          ipc.fsyncDirectory(context.readyDir);
+        }
+      } catch {
+        // Contended or malformed claims remain durable for a later scan.
+      }
     }
   };
 
@@ -644,6 +839,7 @@ async function main() {
       socket.destroy();
       return;
     }
+    lastIpcActivityAt = Date.now();
     activeConnections += 1;
     let received = Buffer.alloc(0);
     let handled = false;
@@ -697,7 +893,43 @@ async function main() {
           instanceId: bootstrap.instanceId,
           processStartIdentity,
           envDelta,
-        });
+        }, tracking);
+        const targetSpool = claimed.duplicateOf?.request.spool ?? request.spool;
+        const claim = claimed.status === 'processing' && !claimed.duplicateOf
+          ? readClaim(paths)
+          : null;
+        if (
+          claimed.status === 'done'
+          || (claim?.attempts >= 3 && Number.isFinite(claim.failedAt))
+        ) {
+          inMemoryEnvDeltas.delete(targetSpool);
+        } else {
+          const mergedEnvDelta = {
+            ...inMemoryEnvDeltas.get(targetSpool),
+            ...envDelta,
+          };
+          if (Object.keys(mergedEnvDelta).length > 0) {
+            if (
+              !inMemoryEnvDeltas.has(targetSpool)
+              && inMemoryEnvDeltas.size >= ipc.MAX_READY_FRAMES
+            ) {
+              inMemoryEnvDeltas.delete(inMemoryEnvDeltas.keys().next().value);
+            }
+            inMemoryEnvDeltas.set(targetSpool, mergedEnvDelta);
+          }
+          if (claimed.work) claimed.work.envDelta = mergedEnvDelta;
+          if (claimed.duplicateOf) {
+            claimed.duplicateOf.envDelta = mergedEnvDelta;
+          }
+          if (claimed.status === 'processing' && !claimed.duplicateOf) {
+            const pending = pendingWork.find(
+              item => item.request.spool === request.spool,
+            );
+            if (pending) {
+              pending.envDelta = mergedEnvDelta;
+            }
+          }
+        }
         if (
           process.env.NODE_ENV === 'test'
           && envDelta.OMC_SESSION_END_TEST_CRASH_AFTER_CLAIM === 'before-ack'
@@ -761,20 +993,31 @@ async function main() {
   try { unlinkSync(join(context.contextDir, 'launch.lock')); } catch { /* best effort */ }
 
   const recoveryTimer = setInterval(() => {
+    requeueFailedOwnedClaims();
     scanReady();
     if (
       activeWork === 0
       && pendingWork.length === 0
       && admissionTimer === undefined
+      && Date.now() - lastIpcActivityAt >= ADMISSION_IDLE_MS
     ) {
       void workerModule.reconcileSessionEndJobsInProcess?.(
         context.worktreeRoot,
         undefined,
         processStartIdentity,
+        yieldResidentEventLoop,
       );
     }
   }, RECOVERY_SCAN_MS);
   const manifestTimer = setInterval(() => {
+    if (
+      activeWork > 0
+      || pendingWork.length > 0
+      || Date.now() - lastIpcActivityAt < ADMISSION_IDLE_MS
+    ) {
+      terminalSince = undefined;
+      return;
+    }
     const job = cleanupManifestModule.readSessionEndJob(
       context.worktreeRoot,
       context.sessionId,
@@ -811,6 +1054,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearTimeout(admissionTimer);
+    clearTimeout(startupReconcileTimer);
     clearInterval(recoveryTimer);
     clearInterval(manifestTimer);
     try {
@@ -827,6 +1071,9 @@ async function main() {
       processingQueue,
       new Promise(resolveWait => setTimeout(resolveWait, 5_000)),
     ]);
+    inMemoryEnvDeltas.clear();
+    inFlightEvents.clear();
+    completedEvents.clear();
     removeSocket(context.endpoint);
     try {
       const current = ipc.readPrivateJson(context.controlPath, ipc.MAX_HEADER_BYTES);
@@ -842,17 +1089,23 @@ async function main() {
   process.once('beforeExit', () => { removeSocket(context.endpoint); });
 
   scanReady();
-  if (
-    activeWork === 0
-    && pendingWork.length === 0
-    && admissionTimer === undefined
-  ) {
-    void workerModule.reconcileSessionEndJobsInProcess?.(
-      context.worktreeRoot,
-      undefined,
-      processStartIdentity,
-    );
-  }
+  startupReconcileTimer = setTimeout(() => {
+    if (
+      !shuttingDown
+      && activeWork === 0
+      && pendingWork.length === 0
+      && admissionTimer === undefined
+      && Date.now() - lastIpcActivityAt >= ADMISSION_IDLE_MS
+    ) {
+      void workerModule.reconcileSessionEndJobsInProcess?.(
+        context.worktreeRoot,
+        undefined,
+        processStartIdentity,
+        yieldResidentEventLoop,
+      );
+    }
+  }, ADMISSION_IDLE_MS);
+  startupReconcileTimer.unref();
 }
 
 void main().catch(() => {

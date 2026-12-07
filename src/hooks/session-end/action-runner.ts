@@ -14,7 +14,7 @@ import { markSessionEndActionRunner, readSessionEndJob } from './cleanup-manifes
 import { getOmcRoot } from '../../lib/worktree-paths.js';
 
 const RUNNER_ARG = '--omc-session-end-action-runner';
-export interface ActionRunContext { directory: string; sessionId: string; job: SessionEndJobV1; actionName: SessionEndActionName; action: SessionEndActionState; ownerNonce: string; runnerNonce: string; deadlineAt: number; }
+export interface ActionRunContext { directory: string; sessionId: string; job: SessionEndJobV1; actionName: SessionEndActionName; action: SessionEndActionState; ownerNonce: string; runnerNonce: string; deadlineAt: number; yieldEventLoop?: () => Promise<void>; }
 export interface ActionRunResult { code: string; completed: boolean; deliveryStarted?: boolean; }
 function runDirectory(context: ActionRunContext): string { return path.join(getOmcRoot(context.directory), 'state', 'session-end-jobs', 'runs', context.job.jobId, context.actionName, String(context.action.attempts), context.runnerNonce); }
 function openClawRoutingEnvironment(payload: Record<string, unknown>): NodeJS.ProcessEnv {
@@ -115,7 +115,11 @@ export async function runSessionEndAction(context: ActionRunContext, _execute: (
     }, Math.max(1, context.deadlineAt - Date.now()));
     if (settled) { clearTimeout(timeout); return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false }; }
     atomicWriteJsonSync(path.join(runPath, 'control.json'), { jobId: context.job.jobId, action: context.actionName, attempt: context.action.attempts, runnerNonce: context.runnerNonce, ownerNonce: context.ownerNonce, runner: { pid: child.pid, processStartIdentity: identity }, deadlineAt: new Date(context.deadlineAt).toISOString(), idempotencyKey: context.action.idempotencyKey });
+    if (context.yieldEventLoop) await context.yieldEventLoop();
+    if (settled) { clearTimeout(timeout); return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false }; }
     atomicWriteJsonSync(path.join(runPath, 'arm.json'), { runnerNonce: context.runnerNonce, ownerNonce: context.ownerNonce, armedAt: new Date().toISOString() });
+    if (context.yieldEventLoop) await context.yieldEventLoop();
+    if (settled) { clearTimeout(timeout); return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false }; }
     if (!markSessionEndActionRunner(context.directory, context.sessionId, context.ownerNonce, context.actionName, context.runnerNonce, 'armed')) { clearTimeout(timeout); await terminate(); return { code: 'runner-claim-lost', completed: false, deliveryStarted: false }; }
     const terminal = await Promise.race([
       childExit.then(code => ({ code, terminated: false })),

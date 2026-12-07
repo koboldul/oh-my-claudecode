@@ -10,19 +10,18 @@ function stripTrailingSep(p) {
 }
 
 export function getClaudeConfigDir() {
-  const home = homedir();
   const configured = process.env.CLAUDE_CONFIG_DIR?.trim();
 
   if (!configured) {
-    return stripTrailingSep(normalize(join(home, '.claude')));
+    return stripTrailingSep(normalize(join(homedir(), '.claude')));
   }
 
   if (configured === '~') {
-    return stripTrailingSep(normalize(home));
+    return stripTrailingSep(normalize(homedir()));
   }
 
   if (configured.startsWith('~/') || configured.startsWith('~\\')) {
-    return stripTrailingSep(normalize(join(home, configured.slice(2))));
+    return stripTrailingSep(normalize(join(homedir(), configured.slice(2))));
   }
 
   return stripTrailingSep(normalize(configured));

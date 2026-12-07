@@ -19,6 +19,7 @@ function finalizedContexts(
   plan: PreToolBatchPlan,
   reduction: HookReduction,
   commitReport: PreToolEffectCommitReport,
+  extraContexts: readonly string[],
 ): string[] {
   const advisoryMessages = plan.calls.flatMap((call) => {
     const candidate = call.advisoryCandidate;
@@ -28,6 +29,7 @@ function finalizedContexts(
     return claim === 'throttled' ? [] : [candidate.message];
   });
   return boundHookContexts([
+    ...extraContexts,
     ...reduction.contexts,
     ...advisoryMessages,
   ]);
@@ -69,7 +71,10 @@ function finalizeLegacyPresentation(
     : undefined;
 
   if (!accepted(reduction)) {
-    if (solePresentation?.kind === 'raw-block') {
+    if (
+      solePresentation?.kind === 'raw-block'
+      && reduction.reason?.startsWith(solePresentation.reason)
+    ) {
       return {
         ...solePresentation,
         reason: reduction.reason || solePresentation.reason,
@@ -111,9 +116,10 @@ export function finalizePreToolReduction(
   plan: PreToolBatchPlan,
   reduction: HookReduction,
   commitReport: PreToolEffectCommitReport,
+  extraContexts: readonly string[] = [],
 ): FinalizedPreToolReduction {
   const contexts = accepted(reduction)
-    ? finalizedContexts(plan, reduction, commitReport)
+    ? finalizedContexts(plan, reduction, commitReport, extraContexts)
     : [...reduction.contexts];
   const finalizedReduction: HookReduction = {
     ...reduction,
@@ -123,12 +129,33 @@ export function finalizePreToolReduction(
       : { context: undefined }),
   };
 
+  let legacyPresentation = plan.envelope.host === 'claude'
+    ? finalizeLegacyPresentation(plan, finalizedReduction, commitReport)
+    : undefined;
+  if (accepted(reduction) && legacyPresentation && extraContexts.length > 0) {
+    const existing = legacyPresentation.kind === 'context'
+      ? legacyPresentation.context : '';
+    const context = boundHookContexts([
+      ...extraContexts.filter((item) => !existing.includes(item)),
+      existing,
+    ]).join('\n\n');
+    const updatedInput =
+      legacyPresentation.kind === 'context'
+      || legacyPresentation.kind === 'suppressed-with-mutation'
+        ? legacyPresentation.updatedInput : undefined;
+    if (context) {
+      legacyPresentation = {
+        kind: 'context',
+        callId: legacyPresentation.callId,
+        context,
+        ...(updatedInput ? { updatedInput } : {}),
+      };
+    }
+  }
+
   return {
     reduction: finalizedReduction,
-    legacyPresentation:
-      plan.envelope.host === 'claude'
-        ? finalizeLegacyPresentation(plan, finalizedReduction, commitReport)
-        : undefined,
+    legacyPresentation,
     commitReport,
   };
 }

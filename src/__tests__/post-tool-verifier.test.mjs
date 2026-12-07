@@ -11,11 +11,12 @@ import { tmpdir } from 'os';
 import process from 'process';
 import { detectAnnouncedBackgroundLaunch, detectBashFailure, detectWriteFailure, isBackgroundToolInvocation, isClaudeCodeWriteSuccess, isNonZeroExitWithOutput, summarizeAgentResult } from '../../scripts/post-tool-verifier.mjs';
 import { ensureHookRuntimeBundle } from './helpers/ensure-hook-runtime-bundle.js';
+import { provisionStandaloneStateLockBridge } from '../installer/index.js';
 
 const TEMPLATE_ROOT = mkdtempSync(join(tmpdir(), 'post-tool-template-'));
 const TEMPLATE_HOOK_PATH = join(TEMPLATE_ROOT, 'hooks', 'post-tool-use.mjs');
 cpSync(join(process.cwd(), 'templates', 'hooks'), join(TEMPLATE_ROOT, 'hooks'), { recursive: true });
-execFileSync('npx', ['tsx', '-e', `import { provisionStandaloneStateLockBridge } from './src/installer/index.ts'; provisionStandaloneStateLockBridge(${JSON.stringify(process.cwd())}, ${JSON.stringify(join(TEMPLATE_ROOT, 'hooks', 'lib', 'state-lock.mjs'))});`], { cwd: process.cwd(), stdio: 'inherit' });
+provisionStandaloneStateLockBridge(process.cwd(), join(TEMPLATE_ROOT, 'hooks', 'lib', 'state-lock.mjs'));
 process.on('exit', () => rmSync(TEMPLATE_ROOT, { recursive: true, force: true }));
 const SCRIPT_PATH = join(process.cwd(), 'scripts', 'post-tool-verifier.mjs');
 const PYTEST_RED_RUN_OUTPUT = [
@@ -785,7 +786,7 @@ describe('post-tool hook regression coverage (issue #2615)', () => {
       cwd: process.cwd(),
     });
 
-    expect(out).toEqual({ continue: true });
+    expect(out).toEqual({ continue: true, suppressOutput: true });
   });
 });
 
@@ -1044,7 +1045,7 @@ describe('OMC_QUIET hook message suppression (issue #1646)', () => {
       { OMC_QUIET: '1' },
     );
 
-    expect(edit).toEqual({ continue: true });
+    expect(edit).toEqual({ continue: true, suppressOutput: true });
 
     const grep = runPostToolVerifier(
       {
@@ -1056,7 +1057,7 @@ describe('OMC_QUIET hook message suppression (issue #1646)', () => {
       { OMC_QUIET: '1' },
     );
 
-    expect(grep).toEqual({ continue: true });
+    expect(grep).toEqual({ continue: true, suppressOutput: true });
 
     const writeFailure = runPostToolVerifier(
       {
@@ -1108,7 +1109,7 @@ describe('OMC_QUIET hook message suppression (issue #1646)', () => {
       );
     });
 
-    expect(taskSummary).toEqual({ continue: true });
+    expect(taskSummary).toEqual({ continue: true, suppressOutput: true });
   });
 });
 
@@ -1126,7 +1127,7 @@ describe('Skill active state cleanup on PostToolUse (issue #2103)', () => {
         cwd: tempDir,
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
       expect(existsSync(skillStatePath(tempDir, sessionId))).toBe(false);
       expect(existsSync(legacySkillStatePath(tempDir))).toBe(false);
     });
@@ -1145,7 +1146,7 @@ describe('Skill active state cleanup on PostToolUse (issue #2103)', () => {
         cwd: tempDir,
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
       expect(existsSync(skillStatePath(tempDir, sessionId))).toBe(true);
       expect(existsSync(legacySkillStatePath(tempDir))).toBe(true);
     });
@@ -1207,7 +1208,7 @@ describe('Skill active state cleanup on PostToolUse (issue #2103)', () => {
         cwd: tempDir,
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
 
       const state = JSON.parse(readFileSync(ralplanStatePath(tempDir, sessionId), 'utf-8'));
       expect(state.active).toBe(false);
@@ -1256,7 +1257,7 @@ describe('Skill active state cleanup on PostToolUse (issue #2103)', () => {
         cwd: tempDir,
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
       expect(existsSync(skillStatePath(tempDir, sessionId))).toBe(false);
       expect(existsSync(legacySkillStatePath(tempDir))).toBe(false);
     });
@@ -1275,7 +1276,7 @@ describe('Skill active state cleanup on PostToolUse (issue #2103)', () => {
         cwd: tempDir,
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
       expect(existsSync(skillStatePath(tempDir, sessionId))).toBe(false);
       expect(existsSync(legacySkillStatePath(tempDir))).toBe(false);
     });
@@ -1336,7 +1337,7 @@ describe('background operation detection (issue #3578)', () => {
           session_id: `bg-fp-${word}`,
         });
 
-        expect(out).toEqual({ continue: true });
+        expect(out).toEqual({ continue: true, suppressOutput: true });
       });
     }
 
@@ -1348,7 +1349,7 @@ describe('background operation detection (issue #3578)', () => {
         session_id: 'bg-fp-all',
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
     });
 
     it('does not fire for the reported repro payload', () => {
@@ -1359,7 +1360,7 @@ describe('background operation detection (issue #3578)', () => {
         session_id: 'bg-fp-repro',
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
     });
   });
 
@@ -1405,7 +1406,7 @@ describe('background operation detection (issue #3578)', () => {
         session_id: 'bg-fg-task-quote',
       });
 
-      expect(out).toEqual({ continue: true });
+      expect(out).toEqual({ continue: true, suppressOutput: true });
     });
   });
 
@@ -1426,7 +1427,7 @@ describe('background operation detection (issue #3578)', () => {
 
         const out = runPostToolVerifier(payload);
 
-        expect(out).toEqual({ continue: true });
+        expect(out).toEqual({ continue: true, suppressOutput: true });
       });
     }
   });

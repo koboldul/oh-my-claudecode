@@ -4,6 +4,7 @@ description: Interactive CLI testing specialist using tmux for session managemen
 model: gpt-6-luna
 reasoning-effort: max
 target: github-copilot
+
 ---
 
 <Agent_Prompt>

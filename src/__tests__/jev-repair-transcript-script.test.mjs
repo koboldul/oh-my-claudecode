@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { applyRepair, main, planRepair, repairTranscript, writeRepaired } from '../../scripts/jev-repair-transcript.mjs';
@@ -430,7 +430,7 @@ describe('writeRepaired / repairTranscript', () => {
       "fs.writeSync = (fd, ...rest) => { if (backups.has(fd)) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); return writeSync(fd, ...rest); };",
       'syncBuiltinESMExports();',
     ].join('\n'));
-    const result = spawnSync(NODE, ['--import', preload, SCRIPT, path, '--write'], { encoding: 'utf8' });
+    const result = spawnSync(NODE, ['--import', pathToFileURL(preload).href, SCRIPT, path, '--write'], { encoding: 'utf8' });
     expect(result.status).not.toBe(0);
     expect(result.stdout).toMatch(/ERROR write failed: ENOSPC/);
     expect(readFileSync(path).equals(before)).toBe(true);

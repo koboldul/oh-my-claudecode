@@ -8,6 +8,7 @@ export interface ActionRunContext {
     ownerNonce: string;
     runnerNonce: string;
     deadlineAt: number;
+    yieldEventLoop?: () => Promise<void>;
 }
 export interface ActionRunResult {
     code: string;

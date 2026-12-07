@@ -731,9 +731,9 @@ function normalizeSubagentStartInput(input) {
     const eventPayload = asRecord(raw.eventPayload);
     const sessionId = firstString(raw.session_id, raw.sessionId);
     const cwd = firstString(raw.cwd, raw.directory);
-    if (!sessionId || !cwd)
-        return undefined;
     const explicitAgentId = firstString(raw.agent_id, raw.agentId);
+    if (!cwd || (!sessionId && (raw.host === "copilot" || !explicitAgentId)))
+        return undefined;
     const agentName = firstString(raw.agent_type, raw.agentName, raw.agent_name);
     const agentDisplayName = firstString(raw.agentDisplayName, raw.agent_display_name);
     const agentDescription = firstString(raw.agentDescription, raw.agent_description);
@@ -762,7 +762,7 @@ function normalizeSubagentStartInput(input) {
     ]);
     const deliveryReceipt = firstString(raw.deliveryReceipt, raw.delivery_receipt, raw.deliveryId, raw.idempotencyKey, eventPayload?.deliveryReceipt, eventPayload?.deliveryId, eventPayload?.idempotencyKey);
     return {
-        session_id: sessionId,
+        session_id: sessionId ?? "",
         transcript_path: transcriptPath,
         cwd,
         permission_mode: firstString(raw.permission_mode, raw.permissionMode, eventPayload?.permissionMode) ?? "default",
@@ -791,9 +791,9 @@ function normalizeSubagentStopInput(input) {
     const eventPayload = asRecord(raw.eventPayload);
     const sessionId = firstString(raw.session_id, raw.sessionId);
     const cwd = firstString(raw.cwd, raw.directory);
-    if (!sessionId || !cwd)
-        return undefined;
     const explicitAgentId = firstString(raw.agent_id, raw.agentId);
+    if (!cwd || (!sessionId && (raw.host === "copilot" || !explicitAgentId)))
+        return undefined;
     const agentName = firstString(raw.agent_type, raw.agentName, raw.agent_name);
     const agentDisplayName = firstString(raw.agentDisplayName, raw.agent_display_name);
     const agentDescription = firstString(raw.agentDescription, raw.agent_description);
@@ -824,7 +824,7 @@ function normalizeSubagentStopInput(input) {
             ? false
             : undefined);
     return {
-        session_id: sessionId,
+        session_id: sessionId ?? "",
         transcript_path: transcriptPath,
         cwd,
         permission_mode: firstString(raw.permission_mode, raw.permissionMode, eventPayload?.permissionMode) ?? "default",

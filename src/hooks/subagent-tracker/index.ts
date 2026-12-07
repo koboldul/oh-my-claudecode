@@ -1143,9 +1143,8 @@ function normalizeSubagentStartInput(
   const eventPayload = asRecord(raw.eventPayload);
   const sessionId = firstString(raw.session_id, raw.sessionId);
   const cwd = firstString(raw.cwd, raw.directory);
-  if (!sessionId || !cwd) return undefined;
-
   const explicitAgentId = firstString(raw.agent_id, raw.agentId);
+  if (!cwd || (!sessionId && (raw.host === "copilot" || !explicitAgentId))) return undefined;
   const agentName = firstString(
     raw.agent_type,
     raw.agentName,
@@ -1203,7 +1202,7 @@ function normalizeSubagentStartInput(
   );
 
   return {
-    session_id: sessionId,
+    session_id: sessionId ?? "",
     transcript_path: transcriptPath,
     cwd,
     permission_mode: firstString(
@@ -1239,9 +1238,8 @@ function normalizeSubagentStopInput(
   const eventPayload = asRecord(raw.eventPayload);
   const sessionId = firstString(raw.session_id, raw.sessionId);
   const cwd = firstString(raw.cwd, raw.directory);
-  if (!sessionId || !cwd) return undefined;
-
   const explicitAgentId = firstString(raw.agent_id, raw.agentId);
+  if (!cwd || (!sessionId && (raw.host === "copilot" || !explicitAgentId))) return undefined;
   const agentName = firstString(
     raw.agent_type,
     raw.agentName,
@@ -1310,7 +1308,7 @@ function normalizeSubagentStopInput(
       : undefined);
 
   return {
-    session_id: sessionId,
+    session_id: sessionId ?? "",
     transcript_path: transcriptPath,
     cwd,
     permission_mode: firstString(

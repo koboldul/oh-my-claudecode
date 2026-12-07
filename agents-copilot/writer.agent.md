@@ -4,6 +4,7 @@ description: Technical documentation writer for README, API docs, and comments
 model: gpt-6.2-sol
 reasoning-effort: max
 target: github-copilot
+
 ---
 
 <Agent_Prompt>

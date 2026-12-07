@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { getOmcRoot } from '../lib/worktree-paths.js';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +20,35 @@ const SEQUENTIAL_GATE_CALLS = 50;
 const TEST_PRODUCER_GRACE_MS = '25';
 const DETACHED_WORKER_CEILING_MS = 65_000;
 const RESIDENT_START_TIMEOUT_MS = 5_000;
+const SESSION_END_SCRIPTS = [
+    ['session-end', () => timingSessionEnd],
+    ['wiki-session-end', () => timingWikiSessionEnd],
+];
+const IS_CI = process.env.CI === 'true' || process.env.CI === '1';
+// A loaded host starts and runs every process more slowly, so a hook is not held
+// to a wall-clock ceiling. It is compared with a control run measured next to it:
+// the same script through run.cjs, given a frame it rejects as soon as it has read
+// it. This much is what the real run may cost on top of that control.
+const OVERHEAD_MARGIN_MS = IS_CI ? 600 : 300;
+// A change of load slows one run and not the next, so every limit is checked per
+// sample, a real run against the control measured right before it, and one sample
+// within the limit is enough. On a steady host a slower hook is over it in all.
+const MAX_SAMPLES = 6;
+const SAMPLING_DEADLINE_MS = 30_000;
+// Above the sampling deadline plus a last slow sample, so a failure keeps its diagnostics.
+const SAMPLED_TEST_TIMEOUT_MS = 100_000;
+const CONTROL_INPUT = 'not a SessionEnd frame';
+// What a hook prints when stdin gave it no frame it can use.
+const FALLBACK_OUTPUT = JSON.stringify({ continue: true, suppressOutput: true });
+// A run.cjs foreground budget that no healthy hook reaches, with a closed stdin
+// or with one that stays open and empty, and the later point at which the test
+// ends a process that never exits. A hook that blocks on something that never
+// answers fails on these whatever the load is.
+const UNREACHED_BUDGET_MS = 20_000;
+const HANG_CEILING_MS = 25_000;
+// Captured before any test points HOME at one of its projects.
+const PROJECT_PARENT = homedir();
+const HAS_GENERATED_DIST = existsSync(join(REPO_ROOT, 'dist', 'hooks', 'session-end', 'worker.js'));
 let stagedCleanupRoot;
 let stagedPluginRoot;
 let stagedSessionEnd;
@@ -79,9 +109,15 @@ function emitSessionEndClosure(outDir) {
         || !asyncIdentityPattern.test(processUtils)) {
         throw new Error('fresh SessionEnd closure did not expose process identities');
     }
+    const syncIdentityBody = process.platform === 'win32'
+        ? "    return `windows-dmtf-us:${1700000000000000n + BigInt(pid)}`;\n"
+        : "    return `session-end-test-sync:${pid}`;\n";
+    const asyncIdentityBody = process.platform === 'win32'
+        ? "    return `ticks:${621355968000000000n + (1700000000000000n + BigInt(pid)) * 10n}`;\n"
+        : "    return `session-end-test-async:${pid}`;\n";
     const patched = processUtils
-        .replace(syncIdentityPattern, "export function getProcessStartIdentitySync(pid) {\n    return `session-end-test-sync:${pid}`;\n")
-        .replace(asyncIdentityPattern, "export async function getProcessStartIdentity(pid, deadlineAt) {\n    return `session-end-test-async:${pid}`;\n");
+        .replace(syncIdentityPattern, `export function getProcessStartIdentitySync(pid) {\n${syncIdentityBody}`)
+        .replace(asyncIdentityPattern, `export async function getProcessStartIdentity(pid, deadlineAt) {\n${asyncIdentityBody}`);
     writeFileSync(processUtilsPath, patched, 'utf8');
 }
 beforeAll(() => {
@@ -153,9 +189,11 @@ function runUntilClose(script, cwd, input, ceilingMs = HOST_PROCESS_WATCHDOG_MS,
         });
         const stderr = [];
         const stdout = [];
-        child.stderr.on('data', chunk => stderr.push(Buffer.from(chunk)));
         child.stdout.on('data', chunk => stdout.push(Buffer.from(chunk)));
         let timedOut = false;
+        child.stderr.on('data', (chunk) => {
+            stderr.push(Buffer.from(chunk));
+        });
         const timer = setTimeout(() => {
             timedOut = true;
             child.kill('SIGKILL');
@@ -204,6 +242,56 @@ function reportTimingSummary(label, samples) {
         + `avg=${average.toFixed(2)} max=${Math.max(...runner).toFixed(2)} `
         + `host-ms max=${Math.max(...host)}\n`);
 }
+function expectCleanExit(result) {
+    expect({ timedOut: result.timedOut, signal: result.signal, code: result.code }, result.stderr)
+        .toEqual({ timedOut: false, signal: null, code: 0 });
+}
+/** The hook finished by itself, not through the run.cjs foreground budget. */
+function expectOwnExit(result) {
+    expectCleanExit(result);
+    expect(result.stderr).not.toContain('exiting fail-open');
+}
+function bareNodeStartMs() {
+    return new Promise((resolve, reject) => {
+        const startedAt = Date.now();
+        const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+        child.once('error', reject);
+        child.once('close', () => resolve(Date.now() - startedAt));
+    });
+}
+/** The control run: everything a run pays before and after the work on its input. */
+async function controlRunMs(script, cwd, extraEnv = {}) {
+    const result = await runUntilClose(script, cwd, CONTROL_INPUT, HANG_CEILING_MS, {
+        ...extraEnv,
+        NODE_ENV: 'test',
+        OMC_SESSION_END_TEST_FOREGROUND_TIMEOUT_MS: String(UNREACHED_BUDGET_MS),
+    });
+    expectOwnExit(result);
+    return result.elapsedMs;
+}
+/**
+ * Takes samples until each limit has been met by one of them, and fails with all
+ * the samples when no further one is allowed.
+ */
+async function expectWithinLimits(takeSample, limits) {
+    const startedAt = Date.now();
+    const samples = [];
+    const best = {};
+    let exceeded = [];
+    do {
+        const sample = await takeSample();
+        samples.push(sample);
+        const checks = Object.entries(limits(sample));
+        for (const [name, [value]] of checks)
+            best[name] = Math.min(best[name] ?? value, value);
+        exceeded = checks
+            .filter(([name, [, limit]]) => best[name] > limit)
+            .map(([name, [, limit]]) => `${name}: ${best[name]}ms at best, limit ${limit}ms`);
+        if (exceeded.length === 0)
+            return;
+    } while (samples.length < MAX_SAMPLES && Date.now() - startedAt < SAMPLING_DEADLINE_MS);
+    expect(exceeded, `samples ${JSON.stringify(samples)}`).toEqual([]);
+}
 function validSessionEndInput(cwd, sessionId) {
     return JSON.stringify({
         session_id: sessionId,
@@ -242,19 +330,38 @@ async function readJsonEventually(path, ceilingMs = DETACHED_WORKER_CEILING_MS) 
     }
     throw lastError;
 }
+/** A proxy that accepts connections and never answers, so a request through it does not return. */
+async function startSilentProxy() {
+    const sockets = new Set();
+    const server = createServer((socket) => {
+        sockets.add(socket);
+        socket.on('error', () => { });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        url: `http://127.0.0.1:${server.address().port}`,
+        close: () => new Promise((resolve) => {
+            for (const socket of sockets)
+                socket.destroy();
+            server.close(() => resolve());
+        }),
+    };
+}
 async function readTextEventually(path, ceilingMs = DETACHED_WORKER_CEILING_MS) {
     const deadline = Date.now() + ceilingMs;
     let lastError;
     while (Date.now() < deadline) {
         try {
-            return readFileSync(path, 'utf8');
+            const content = readFileSync(path, 'utf8');
+            if (content.length > 0)
+                return content;
         }
         catch (error) {
             lastError = error;
-            await new Promise(resolve => setTimeout(resolve, 10));
         }
+        await new Promise(resolve => setTimeout(resolve, 10));
     }
-    throw lastError;
+    throw lastError ?? new Error(`Timed out waiting for non-empty ${path}`);
 }
 async function readBufferEventually(path, ceilingMs = DETACHED_WORKER_CEILING_MS) {
     const deadline = Date.now() + ceilingMs;
@@ -420,7 +527,7 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         vi.unstubAllEnvs();
     });
     function createProject(label = 'project') {
-        const cwd = mkdtempSync(join(tmpdir(), `omc-session-end-${label}-`));
+        const cwd = mkdtempSync(join(PROJECT_PARENT, `omc-session-end-${label}-`));
         tempDirs.push(cwd);
         execFileSync('git', ['init', '--quiet'], {
             cwd,
@@ -464,6 +571,58 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         workerPids.add(pid);
         return env;
     }
+    /**
+     * The hook finishes by itself and costs at most the margin more than its control
+     * run. Every sample gets fresh projects; the project of the last one is returned.
+     */
+    async function expectPromptOwnExit(script, sessionId, configure, extraEnv = {}) {
+        let cwd = '';
+        await expectWithinLimits(async () => {
+            const control = await controlRunMs(script, createProject(), extraEnv);
+            cwd = createProject();
+            configure(cwd);
+            const env = await ensureResident(cwd, sessionId, extraEnv);
+            const result = await runUntilClose(script, cwd, validSessionEndInput(cwd, sessionId), HANG_CEILING_MS, env);
+            expectOwnExit(result);
+            return { control, hook: result.elapsedMs };
+        }, (sample) => ({ 'hook over its control run': [sample.hook - sample.control, OVERHEAD_MARGIN_MS] }));
+        return cwd;
+    }
+    // What a run pays before it reads its input is part of every control run, so it
+    // has a bound of its own.
+    it.each(SESSION_END_SCRIPTS)('%s starts and rejects a frame for little more than two bare Node starts', async (_name, script) => {
+        await expectWithinLimits(async () => ({ bare: await bareNodeStartMs(), control: await controlRunMs(script(), createProject()) }), (sample) => ({ 'control run over two bare Node starts': [sample.control - 2 * sample.bare, OVERHEAD_MARGIN_MS] }));
+    }, SAMPLED_TEST_TIMEOUT_MS);
+    // No byte ever arrives and stdin is never ended: the hook gives up on it at its
+    // own read deadline and prints the fallback. It then has to leave by itself,
+    // well short of the budget that used to end it and discard that output.
+    it.each(SESSION_END_SCRIPTS)('%s exits by itself with no bytes and an open stdin pipe', async (_name, script) => {
+        const env = { NODE_ENV: 'test', OMC_SESSION_END_TEST_FOREGROUND_TIMEOUT_MS: String(UNREACHED_BUDGET_MS) };
+        await expectWithinLimits(async () => {
+            const control = await controlRunMs(script(), createProject(), env);
+            const result = await runUntilClose(script(), createProject(), undefined, HANG_CEILING_MS, env);
+            expectOwnExit(result);
+            expect(result.stdout.trim()).toBe(FALLBACK_OUTPUT);
+            return { control, hook: result.elapsedMs };
+        }, (sample) => ({
+            'hook over its control run': [sample.hook - sample.control, OVERHEAD_MARGIN_MS],
+            'hook before the budget by less than its control run': [sample.hook + sample.control - UNREACHED_BUDGET_MS, 0],
+        }));
+    }, SAMPLED_TEST_TIMEOUT_MS);
+    it.each(SESSION_END_SCRIPTS)('%s exits after promptly closed valid SessionEnd JSON with configured adapters', async (_name, script) => {
+        const sessionId = `configured-${_name}`;
+        // The unreached budget keeps a loaded host from ending the hook before the
+        // durable manifest is published.
+        const cwd = await expectPromptOwnExit(script(), sessionId, configureDeferredAdapters, {
+            NODE_ENV: 'test',
+            OMC_SESSION_END_TEST_FOREGROUND_TIMEOUT_MS: String(UNREACHED_BUDGET_MS),
+        });
+        if (_name === 'session-end') {
+            const manifest = await waitForTerminalManifest(cwd, sessionId);
+            expect(manifest.actions.callback.phase).toBe('deferred-best-effort');
+            expect(manifest.actions.notification.phase).toBe('deferred-best-effort');
+        }
+    }, SAMPLED_TEST_TIMEOUT_MS + DETACHED_WORKER_CEILING_MS);
     it.each([
         ['session-end', () => timingSessionEnd],
         ['wiki-session-end', () => timingWikiSessionEnd],
@@ -588,6 +747,56 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         }));
         await waitForTerminalCallback(cwd, sessionId, callbackPath);
     }, 75_000);
+    it.skipIf(!HAS_GENERATED_DIST)('uses the generated dist closure: the shipped worker imports and can execute', () => {
+        const distWorker = join(REPO_ROOT, 'dist', 'hooks', 'session-end', 'worker.js');
+        const distManifest = join(REPO_ROOT, 'dist', 'hooks', 'session-end', 'cleanup-manifest.js');
+        expect(readFileSync(distWorker, 'utf8')).toContain('getProcessStartIdentity');
+        const cwd = createProject();
+        const sessionId = 'dist-worker-executes';
+        const resultPath = join(cwd, 'dist-worker-results.json');
+        // Join the real worker so its cached SQLite handles close before fixture cleanup.
+        execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import { writeFileSync } from 'node:fs';
+      import {
+        prepareCoreManifest,
+        sealCoreManifest,
+        sealWikiManifest,
+        mutateSessionEndJob,
+        readSessionEndJob,
+      } from ${JSON.stringify(pathToFileURL(distManifest).href)};
+      import { processSessionEndWorker } from ${JSON.stringify(pathToFileURL(distWorker).href)};
+      const cwd = ${JSON.stringify(cwd)};
+      const sessionId = ${JSON.stringify(sessionId)};
+      const prepared = prepareCoreManifest(cwd, sessionId, {});
+      const coreSealed = sealCoreManifest(cwd, sessionId);
+      const wikiSealed = sealWikiManifest(cwd, sessionId);
+      let manifest = readSessionEndJob(cwd, sessionId);
+      for (const name of Object.keys(manifest.actions)) {
+        manifest = mutateSessionEndJob(cwd, sessionId, manifest.revision, (job) => {
+          const action = job.actions[name];
+          action.status = 'completed';
+          action.runner = { attempt: 1, runnerNonce: name + '-terminal', phase: 'terminal', deadlineAt: new Date().toISOString() };
+        });
+      }
+      await processSessionEndWorker({ directory: cwd, sessionId });
+      writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({
+        prepared,
+        coreSealed,
+        wikiSealed,
+        completed: readSessionEndJob(cwd, sessionId),
+      }));
+    `], {
+            cwd: REPO_ROOT,
+            stdio: 'pipe',
+            timeout: 30_000,
+            windowsHide: true,
+        });
+        const result = JSON.parse(readFileSync(resultPath, 'utf8'));
+        expect(result.prepared).not.toBeNull();
+        expect(result.coreSealed).not.toBeNull();
+        expect(result.wikiSealed).not.toBeNull();
+        expect(result.completed).toMatchObject({ phase: 'complete', owner: null });
+    });
     it('keeps configured callbacks, proxies, and custom CA out of the foreground process', async () => {
         const cwd = createProject('network-routing');
         configureDeferredAdapters(cwd);
@@ -596,21 +805,30 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         const tracking = workerTracking(cwd, 'network-routing');
         writeFileSync(caPath, 'not a certificate');
         const residentEnv = await ensureResident(cwd, sessionId);
-        const result = await runUntilClose(timingSessionEnd, cwd, validSessionEndInput(cwd, sessionId), HOST_PROCESS_WATCHDOG_MS, {
-            ...residentEnv,
-            ...tracking.env,
-            HTTPS_PROXY: 'http://127.0.0.1:9',
-            HTTP_PROXY: 'http://127.0.0.1:9',
-            NODE_EXTRA_CA_CERTS: caPath,
-        }, timingPluginRoot);
-        expectPromptExit(result);
-        const pid = Number(await readTextEventually(tracking.pidFile));
-        workerPids.add(pid);
-        expect(await readJsonEventually(tracking.completionFile)).toMatchObject({
-            pid,
-            status: 'completed',
-        });
-        expect(existsSync(await readTextEventually(tracking.spoolReceipt))).toBe(false);
+        const proxy = await startSilentProxy();
+        try {
+            const result = await runUntilClose(timingSessionEnd, cwd, validSessionEndInput(cwd, sessionId), HOST_PROCESS_WATCHDOG_MS, {
+                ...residentEnv,
+                ...tracking.env,
+                HTTPS_PROXY: proxy.url,
+                HTTP_PROXY: proxy.url,
+                NODE_EXTRA_CA_CERTS: caPath,
+            }, timingPluginRoot);
+            expectPromptExit(result);
+            const pid = Number(await readTextEventually(tracking.pidFile));
+            workerPids.add(pid);
+            expect(await readJsonEventually(tracking.completionFile)).toMatchObject({
+                pid,
+                status: 'completed',
+            });
+            expect(existsSync(await readTextEventually(tracking.spoolReceipt))).toBe(false);
+            const manifest = await waitForTerminalManifest(cwd, sessionId);
+            expect(manifest.actions.callback.phase).toBe('deferred-best-effort');
+            expect(manifest.actions.notification.phase).toBe('deferred-best-effort');
+        }
+        finally {
+            await proxy.close();
+        }
     }, 75_000);
     it('restores a resident environment value before processing the next admission', async () => {
         const originalRequestsCaBundle = process.env.REQUESTS_CA_BUNDLE;
@@ -904,7 +1122,9 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         ipc.atomicWritePrivateJson(context.controlPath, {
             ...oldControl,
             pid: process.pid,
-            processStartIdentity: 'reused-start-identity',
+            processStartIdentity: process.platform === 'win32'
+                ? 'ticks:638000000000000000'
+                : 'reused-start-identity',
         });
         await ensureResident(cwd, sessionId);
         const replacement = ipc.readControl(context);
@@ -943,5 +1163,25 @@ describe('SessionEnd run.cjs runner/admission latency and detached completion', 
         expect(samples).toHaveLength(SEQUENTIAL_GATE_CALLS);
         reportTimingSummary('sequential 50-call gate', samples);
     }, 180_000);
+    it('runs the SessionEnd pair sequentially within the combined foreground budget', async () => {
+        // Each hook of the pair stays within its own margin, so the pair stays within the sum.
+        await expectWithinLimits(async () => {
+            const timings = {};
+            const cwd = createProject();
+            configureDeferredAdapters(cwd);
+            for (const [name, script] of SESSION_END_SCRIPTS) {
+                const sessionId = `sequential-${name}`;
+                const env = await ensureResident(cwd, sessionId);
+                // Next to its hook, so both meet what the hook before them left running.
+                timings[`${name} control`] = await controlRunMs(script(), createProject());
+                const result = await runUntilClose(script(), cwd, validSessionEndInput(cwd, sessionId), HANG_CEILING_MS, env);
+                expectOwnExit(result);
+                timings[`${name} hook`] = result.elapsedMs;
+            }
+            return timings;
+        }, (sample) => Object.fromEntries(SESSION_END_SCRIPTS.map(([name]) => [
+            `${name} hook over its control run`, [sample[`${name} hook`] - sample[`${name} control`], OVERHEAD_MARGIN_MS],
+        ])));
+    }, SAMPLED_TEST_TIMEOUT_MS);
 });
 //# sourceMappingURL=session-end-process-exit.test.js.map

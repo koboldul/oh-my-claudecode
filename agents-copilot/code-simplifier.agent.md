@@ -4,6 +4,7 @@ description: Simplifies and refines code for clarity, consistency, and maintaina
 model: gpt-6.2-sol
 reasoning-effort: max
 target: github-copilot
+
 ---
 
 <Agent_Prompt>

@@ -305,7 +305,7 @@ describe('shipped post-tool canonical runtime entrypoints', () => {
     cwd: string,
     extraEnv: Record<string, string> = {},
   ): NodeJS.ProcessEnv {
-    const testHome = join(cwd, '.home');
+    const testHome = extraEnv.HOME ?? join(cwd, '.home');
     mkdirSync(testHome, { recursive: true });
     return {
       ...process.env,
@@ -316,6 +316,7 @@ describe('shipped post-tool canonical runtime entrypoints', () => {
       DISABLE_OMC: '',
       HOME: testHome,
       NODE_ENV: 'test',
+      OMC_HOME: join(testHome, '.omc'),
       OMC_HOST: '',
       OMC_QUIET: '0',
       OMC_SESSION_ID: '',
@@ -491,6 +492,7 @@ describe('shipped post-tool canonical runtime entrypoints', () => {
     return join(
       home,
       '.omc',
+      'state',
       'rules-injector',
       `${sessionId}.json`,
     );

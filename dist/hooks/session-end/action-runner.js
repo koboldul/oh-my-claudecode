@@ -110,7 +110,19 @@ export async function runSessionEndAction(context, _execute) {
             return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false };
         }
         atomicWriteJsonSync(path.join(runPath, 'control.json'), { jobId: context.job.jobId, action: context.actionName, attempt: context.action.attempts, runnerNonce: context.runnerNonce, ownerNonce: context.ownerNonce, runner: { pid: child.pid, processStartIdentity: identity }, deadlineAt: new Date(context.deadlineAt).toISOString(), idempotencyKey: context.action.idempotencyKey });
+        if (context.yieldEventLoop)
+            await context.yieldEventLoop();
+        if (settled) {
+            clearTimeout(timeout);
+            return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false };
+        }
         atomicWriteJsonSync(path.join(runPath, 'arm.json'), { runnerNonce: context.runnerNonce, ownerNonce: context.ownerNonce, armedAt: new Date().toISOString() });
+        if (context.yieldEventLoop)
+            await context.yieldEventLoop();
+        if (settled) {
+            clearTimeout(timeout);
+            return { code: exitCode === null ? 'runner-deadline' : `runner-exit-${exitCode}`, completed: false };
+        }
         if (!markSessionEndActionRunner(context.directory, context.sessionId, context.ownerNonce, context.actionName, context.runnerNonce, 'armed')) {
             clearTimeout(timeout);
             await terminate();

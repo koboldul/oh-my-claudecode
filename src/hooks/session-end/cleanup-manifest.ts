@@ -597,18 +597,21 @@ export function markSessionEndActionRunner(directory: string, sessionId: string,
 export function finishSessionEndAction(directory: string, sessionId: string, ownerNonce: string, name: SessionEndActionName, runnerNonce: string, completed: boolean, code: string, deliveryStarted = true): SessionEndJobV1 | null { return updateSessionEndJob(directory, sessionId, ownerNonce, (job) => { const action = job.actions[name]; if (action.status !== 'claimed' || action.claimantNonce !== ownerNonce || action.runner?.runnerNonce !== runnerNonce) throw new Error('action-result-conflict'); recordSessionEndActionResult(action, completed, code, deliveryStarted); }); }
 /** Claims fair durable discovery tickets and retires tickets whose manifests are terminal. */
 export function claimSessionEndDiscoveryTickets(directory: string, limit = 4, leaseMs = 15_000): Array<{ sessionId: string; nonce: string }> {
-  try { migrateLegacyDiscoveryIndex(directory); const file = discoveryPath(directory); if (!fs.existsSync(file)) return []; const claimed = withLock(file, () => {
-    const index = readIndex(file); const now = Date.now(); const claimed: Array<{ sessionId: string; nonce: string }> = [];
+  try { migrateLegacyDiscoveryIndex(directory); const file = discoveryPath(directory); if (!fs.existsSync(file)) return []; const snapshot = readIndex(file); if (snapshot.tickets.every(ticket => Boolean(ticket.acknowledgedAt))) return []; const claimed = withLock(file, () => {
+    const index = readIndex(file); const now = Date.now(); const claimed: Array<{ sessionId: string; nonce: string }> = []; let mutated = false;
     for (let offset = 0; offset < index.tickets.length && claimed.length < Math.max(0, limit); offset++) {
       const ticket = index.tickets[(index.cursor + offset) % index.tickets.length];
       if (ticket.acknowledgedAt) continue;
       const job = readSessionEndJob(directory, ticket.sessionId);
-      if (job?.phase === 'complete' || (job && isManifestTerminal(job))) { ticket.acknowledgedAt = nowIso(); ticket.claimNonce = undefined; ticket.leaseExpiresAt = undefined; continue; }
+      if (job?.phase === 'complete' || (job && isManifestTerminal(job))) { ticket.acknowledgedAt = nowIso(); ticket.claimNonce = undefined; ticket.leaseExpiresAt = undefined; mutated = true; continue; }
       const leased = ticket.leaseExpiresAt && Date.parse(ticket.leaseExpiresAt) > now;
       if (leased || Date.parse(ticket.retryAt) > now) continue;
-      const nonce = randomUUID(); ticket.claimNonce = nonce; ticket.leaseExpiresAt = new Date(now + leaseMs).toISOString(); claimed.push({ sessionId: ticket.sessionId, nonce });
+      const nonce = randomUUID(); ticket.claimNonce = nonce; ticket.leaseExpiresAt = new Date(now + leaseMs).toISOString(); claimed.push({ sessionId: ticket.sessionId, nonce }); mutated = true;
     }
-    index.cursor = index.tickets.length ? (index.cursor + Math.max(1, claimed.length)) % index.tickets.length : 0; atomicWriteJsonSync(file, index); return claimed;
+    if (mutated) {
+      index.cursor = index.tickets.length ? (index.cursor + Math.max(1, claimed.length)) % index.tickets.length : 0; atomicWriteJsonSync(file, index);
+    }
+    return claimed;
   });
   return claimed;
   } catch { return []; }

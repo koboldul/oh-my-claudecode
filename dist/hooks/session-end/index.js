@@ -65,23 +65,38 @@ function getLegacyPlatformsCoveredByNotifications(enabledPlatforms) {
     return overlappingPlatforms;
 }
 /**
- * Read agent tracking to get spawn/completion counts
+ * Read agent tracking to get spawn/completion counts.
+ *
+ * The subagent tracker writes `subagent-tracking-state.json`, session-scoped
+ * when the session id is known. Plain `subagent-tracking.json` is the file
+ * from before session scoping, still read so older installs keep working.
  */
-function getAgentCounts(directory) {
-    const trackingPath = path.join(getOmcRoot(directory), 'state', 'subagent-tracking.json');
-    if (!fs.existsSync(trackingPath)) {
-        return { spawned: 0, completed: 0 };
-    }
+function getAgentCounts(directory, sessionId) {
+    const candidates = [];
     try {
-        const content = fs.readFileSync(trackingPath, 'utf-8');
-        const tracking = JSON.parse(content);
-        const spawned = tracking.agents?.length || 0;
-        const completed = tracking.agents?.filter((a) => a.status === 'completed').length || 0;
-        return { spawned, completed };
+        const paths = resolveSessionStatePaths('subagent-tracking', sessionId || undefined, directory);
+        candidates.push(paths.effectiveRead, paths.legacy);
     }
-    catch (_error) {
-        return { spawned: 0, completed: 0 };
+    catch {
+        // An invalid session id must not be used to build a path.
+        candidates.push(resolveSessionStatePaths('subagent-tracking', undefined, directory).legacy);
     }
+    candidates.push(path.join(getOmcRoot(directory), 'state', 'subagent-tracking.json'));
+    for (const trackingPath of new Set(candidates)) {
+        if (!fs.existsSync(trackingPath))
+            continue;
+        try {
+            const content = fs.readFileSync(trackingPath, 'utf-8');
+            const tracking = JSON.parse(content);
+            const spawned = tracking.agents?.length || 0;
+            const completed = tracking.agents?.filter((a) => a.status === 'completed').length || 0;
+            return { spawned, completed };
+        }
+        catch (_error) {
+            continue;
+        }
+    }
+    return { spawned: 0, completed: 0 };
 }
 /**
  * Detect which modes were used during the session
@@ -165,7 +180,7 @@ export function getSessionStartTime(directory, sessionId) {
 export function recordSessionMetrics(directory, input) {
     const endedAt = new Date().toISOString();
     const startedAt = getSessionStartTime(directory, input.session_id);
-    const { spawned, completed } = getAgentCounts(directory);
+    const { spawned, completed } = getAgentCounts(directory, input.session_id);
     const modesUsed = getModesUsed(directory);
     const metrics = {
         session_id: input.session_id,
@@ -319,6 +334,12 @@ export function cleanupTransientState(directory, endingSessionId) {
                 // HUD's stdin cache is session-scoped (see `src/hud/stdin.ts`)
                 // and consumed by `omc hud --watch` for the owning session.
                 /^hud-stdin-cache\.json$/,
+                // HUD's call count checkpoint (see `src/hud/call-counter.ts`) and
+                // what an interrupted write of it leaves behind. A resumed session
+                // counts its transcript again.
+                /^hud-call-counts\.json$/,
+                /^\.hud-call-counts\.json\.tmp\./,
+                /^hud-call-counts\.json\.rollback\./,
             ];
             const isEndingSession = (sid) => typeof endingSessionId === 'string'
                 && endingSessionId.length > 0

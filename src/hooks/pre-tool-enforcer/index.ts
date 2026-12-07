@@ -27,4 +27,18 @@ export {
   finalizePreToolReduction,
 } from './output.js';
 
+export {
+  collectJevDelegation,
+  countJevPreToolDenial,
+  deliverJevHandoff,
+  finishJevHandoff,
+  loadJevPreToolModules,
+  prepareJevHandoff,
+  prepareJevPreToolGuards,
+  recordJevDelegation,
+  reserveJevPreToolPool,
+  rollbackJevPreToolPool,
+  settleJevHandoff,
+} from './jev-guards.js';
+
 export type * from './types.js';

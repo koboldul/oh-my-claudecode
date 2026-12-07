@@ -1,4 +1,5 @@
 export const HOST_DELIVERY_ACK_ENV = 'OMC_RUNNER_HOST_DELIVERY_ACK';
+export const HOST_PROCESS_IDENTITY_ENV = 'OMC_RUNNER_PROCESS_IDENTITY';
 export const HOST_DELIVERY_DEADLINE_ENV =
   'OMC_RUNNER_HOST_DELIVERY_DEADLINE_AT';
 export const HOST_DELIVERY_PROTOCOL = 'omc-host-delivery-v1';
@@ -87,7 +88,8 @@ async function resolveDeliveryChannel() {
 }
 
 export async function observeHostDeliveryAbort() {
-  if (process.env[HOST_DELIVERY_ACK_ENV] !== '1') {
+  if (process.env[HOST_DELIVERY_ACK_ENV] !== '1'
+      && process.env[HOST_PROCESS_IDENTITY_ENV] !== '1') {
     return {
       signal: undefined,
       async throwIfAborted() {},
@@ -152,16 +154,23 @@ export async function observeHostDeliveryAbort() {
         // Process observability must not affect the hook transaction.
       });
     },
-    async queryCurrentProcessStartIdentity() {
+    async queryCurrentProcessStartIdentity(options = {}) {
       if (aborted) throw deliveryError(abortMessage);
+      if (options.signal?.aborted) {
+        throw options.signal.reason instanceof Error
+          ? options.signal.reason : deliveryError('process identity lookup aborted');
+      }
       const requestId =
         `${process.pid}:${Date.now()}:${requestSequence += 1}`;
-      const deadlineAt = Number(
+      const runnerDeadlineAt = Number(
         process.env[HOST_DELIVERY_DEADLINE_ENV],
       );
-      const timeoutMs = Number.isSafeInteger(deadlineAt)
-        ? deadlineAt - Date.now()
-        : 5_000;
+      const deadlineAt = Math.min(
+        Number.isSafeInteger(runnerDeadlineAt) && runnerDeadlineAt > 0
+          ? runnerDeadlineAt : Date.now() + 5_000,
+        Number.isFinite(options.deadlineAt) ? options.deadlineAt : Infinity,
+      );
+      const timeoutMs = deadlineAt - Date.now();
       if (timeoutMs <= 0) {
         throw deliveryError(
           'runner host-delivery deadline elapsed before process identity lookup',
@@ -178,6 +187,7 @@ export async function observeHostDeliveryAbort() {
             'abort',
             onIdentityAbort,
           );
+          options.signal?.removeEventListener('abort', onCallerAbort);
         };
         const finish = (identity, error) => {
           if (settled) return;
@@ -214,6 +224,10 @@ export async function observeHostDeliveryAbort() {
         const onIdentityAbort = () => {
           finish(null, deliveryError(abortMessage));
         };
+        const onCallerAbort = () => {
+          finish(null, options.signal.reason instanceof Error
+            ? options.signal.reason : deliveryError('process identity lookup aborted'));
+        };
         const timer = setTimeout(() => {
           finish(
             null,
@@ -230,6 +244,7 @@ export async function observeHostDeliveryAbort() {
           onIdentityAbort,
           { once: true },
         );
+        options.signal?.addEventListener('abort', onCallerAbort, { once: true });
         void channel.send({
           protocol: HOST_DELIVERY_PROTOCOL,
           kind: HOST_PROCESS_IDENTITY_REQUEST,

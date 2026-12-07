@@ -57,7 +57,12 @@ afterEach(() => {
 describe.each(modules)('recoverable workflow mutation lock (%s)', (modulePath) => {
   async function api() {
     return import(`${pathToFileURL(modulePath).href}?test=${randomUUID()}`) as Promise<{
-      acquireStateFileLockSync(path: string, attempts?: number): { fd: number; lockPath: string; owner: ReturnType<typeof owner> } | null;
+      acquireStateFileLockSync(
+        path: string, attempts?: number, requireExclusive?: boolean, bypassTestOverride?: boolean,
+        busyTimeoutMs?: number, processProbeTimeoutMs?: number, overallTimeoutMs?: number,
+        testHooks?: { nowMs?: () => number; processStartIdentity: (pid: number) => string | null },
+      ): { fd: number; lockPath: string; owner: ReturnType<typeof owner> } | null;
+      getStateFileLockFailureKind(): string | null;
       releaseStateFileLockSync(lock: unknown): void;
       recoverEmergencyStateFile(path: string): boolean;
     }>;
@@ -150,6 +155,74 @@ describe.each(modules)('recoverable workflow mutation lock (%s)', (modulePath) =
     expect(lines[1]).toBe(`${lines[0][0]}:end`);
     expect(lines[2].endsWith(':start')).toBe(true);
     expect(lines[3]).toBe(`${lines[2][0]}:end`);
+  });
+
+  it('retries an inconclusive file-owner probe before reclaiming a proven stale owner', async () => {
+    const { statePath, lockPath } = fixture();
+    process.env.OMC_TEST_BETTER_SQLITE3_LOAD_FAILURE = '1';
+    const lockApi = await api();
+    const stale = owner({ pid: 999999999, processStart: '1' });
+    writeFileSync(lockPath, JSON.stringify(stale));
+    let foreignProbes = 0;
+    const lock = lockApi.acquireStateFileLockSync(statePath, 3, false, false, 2000, 3000, Infinity, {
+      processStartIdentity(pid) {
+        if (pid === process.pid) return processStart();
+        expect(pid).toBe(stale.pid);
+        expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(stale);
+        foreignProbes += 1;
+        return foreignProbes === 1 ? null : 'absent';
+      },
+    });
+    try {
+      expect(foreignProbes).toBe(2);
+      expect(lock).not.toBeNull();
+      expect(JSON.parse(readFileSync(lockPath, 'utf8')).nonce).toBe(lock!.owner.nonce);
+    } finally {
+      if (lock) lockApi.releaseStateFileLockSync(lock);
+    }
+  });
+
+  it('preserves an owner whose file-lock identity remains unverifiable through all attempts', async () => {
+    const { statePath, lockPath } = fixture();
+    process.env.OMC_TEST_BETTER_SQLITE3_LOAD_FAILURE = '1';
+    const lockApi = await api();
+    const stale = owner({ pid: 999999999, processStart: '1' });
+    writeFileSync(lockPath, JSON.stringify(stale));
+    let foreignProbes = 0;
+    const lock = lockApi.acquireStateFileLockSync(statePath, 3, false, false, 2000, 3000, Infinity, {
+      processStartIdentity(pid) {
+        if (pid === process.pid) return processStart();
+        foreignProbes += 1;
+        return null;
+      },
+    });
+    expect(lock).toBeNull();
+    expect(foreignProbes).toBe(3);
+    expect(lockApi.getStateFileLockFailureKind()).toBe('unverifiable');
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(stale);
+  });
+
+  it('stops inconclusive file-owner retries when the shared probe budget is exhausted', async () => {
+    const { statePath, lockPath } = fixture();
+    process.env.OMC_TEST_BETTER_SQLITE3_LOAD_FAILURE = '1';
+    const lockApi = await api();
+    const stale = owner({ pid: 999999999, processStart: '1' });
+    writeFileSync(lockPath, JSON.stringify(stale));
+    let nowMs = 1000;
+    let foreignProbes = 0;
+    const lock = lockApi.acquireStateFileLockSync(statePath, 3, false, false, 2000, 25, Infinity, {
+      nowMs: () => nowMs,
+      processStartIdentity(pid) {
+        if (pid === process.pid) return processStart();
+        foreignProbes += 1;
+        nowMs += 26;
+        return null;
+      },
+    });
+    expect(lock).toBeNull();
+    expect(foreignProbes).toBe(1);
+    expect(lockApi.getStateFileLockFailureKind()).toBe('unverifiable');
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(stale);
   });
 
   it('releases its own lock without external flock', async () => {

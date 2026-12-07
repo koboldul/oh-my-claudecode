@@ -54,7 +54,7 @@ muse --version
 - **Antigravity CLI install** (Google's successor to the Gemini CLI): install the `agy`
   binary per the [official Antigravity instructions](https://antigravity.google) (inspect
   any installer before running it). Verify: `agy --version`
-  > **Platform note:** supported `agy` versions run on Windows without a shell so the prompt remains one argv value; `agy --print` does not read the prompt from stdin.
+  > **Platform note:** `omc ask antigravity` is supported on macOS, Linux, and Windows. On Windows, supported `agy` versions run without a shell so the prompt remains one argv value; `agy --print` does not read the prompt from stdin.
 - **Gemini CLI** remains supported for enterprise/API-key use cases.
 - **GitHub Copilot CLI**: install and authenticate `copilot`. The wrapper uses
   headless autonomous mode with default model `gpt-6.1-terra` and reasoning effort `max`.

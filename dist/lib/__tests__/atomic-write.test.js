@@ -519,8 +519,8 @@ describe('atomicWriteJson', () => {
         expect(JSON.parse(output).elapsedMs).toBeLessThan(500);
     });
     it('uses the direct .NET process API for bounded Windows owner probes', () => {
-        const stateLockPath = join(__dirname, '..', '..', '..', 'scripts', 'lib', 'state-lock.mjs');
-        const source = readFileSync(stateLockPath, 'utf8');
+        const identityPath = join(__dirname, '..', '..', '..', 'scripts', 'lib', 'process-identity.cjs');
+        const source = readFileSync(identityPath, 'utf8');
         expect(source).toContain('[System.Diagnostics.Process]::GetProcessById(${pid})');
         expect(source).not.toContain('$p = Get-Process -Id ${pid} -ErrorAction Stop');
     });
@@ -629,8 +629,13 @@ describe('atomicWriteJson', () => {
         // Concurrent first-time setup of the lock database can make journal_mode
         // return SQLITE_BUSY without SQLite ever running the busy handler.
         const script = `
-      import { createRequire } from 'node:module';
+      import Module, { createRequire } from 'node:module';
       const Database = createRequire(process.argv[1])('better-sqlite3');
+      const load = Module._load;
+      Module._load = function(request, ...args) {
+        if (request === 'node:sqlite') throw Object.assign(new Error('missing test core'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+        return load.call(this, request, ...args);
+      };
       const busyDelayMs = Number(process.argv[3]);
       const pragma = Database.prototype.pragma;
       let journalModeCalls = 0;

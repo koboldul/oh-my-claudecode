@@ -1,10 +1,63 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseWindowsProcessStartIdentity,
 } from '../platform/process-utils.js';
+
+const nativeRequire = createRequire(import.meta.url);
+const identityPath = nativeRequire.resolve('../../scripts/lib/process-identity.cjs');
+const nativeChildProcess = nativeRequire('node:child_process') as typeof import('node:child_process');
+const testTicks = '639028224001234569';
+
+function fakeIdentityChild(pid: number): EventEmitter & { pid: number } {
+  const child = Object.assign(new EventEmitter(), { pid });
+  setImmediate(() => child.emit('close', 0));
+  return child;
+}
+
+function mockSyncIdentity(ticks = testTicks) {
+  return vi.spyOn(nativeChildProcess, 'spawnSync').mockReturnValue({
+    status: 0, stdout: `${ticks}\n`, stderr: '', output: [], pid: 0, signal: null,
+  } as unknown as ReturnType<typeof nativeChildProcess.spawnSync>);
+}
+
+function mockRunnerIdentity(identity: string) {
+  const originalSend = Object.getOwnPropertyDescriptor(process, 'send');
+  const originalConnected = Object.getOwnPropertyDescriptor(process, 'connected');
+  const listeners = process.listenerCount('message');
+  const send = vi.fn((message: { protocol: string; kind: string; id: string; pid: number }, callback: (error: null) => void) => {
+    queueMicrotask(() => process.emit('message', {
+      protocol: message.protocol,
+      kind: 'process-identity-result',
+      id: message.id,
+      pid: message.pid,
+      ok: true,
+      identity,
+    }, undefined));
+    callback(null);
+    return true;
+  });
+  Object.defineProperty(process, 'send', { configurable: true, writable: true, value: send });
+  Object.defineProperty(process, 'connected', { configurable: true, writable: true, value: true });
+  return {
+    send,
+    listeners,
+    restore() {
+      if (originalSend) Object.defineProperty(process, 'send', originalSend);
+      else Reflect.deleteProperty(process, 'send');
+      if (originalConnected) Object.defineProperty(process, 'connected', originalConnected);
+      else Reflect.deleteProperty(process, 'connected');
+    },
+  };
+}
+
+beforeEach(() => {
+  delete nativeRequire.cache[identityPath];
+});
 
 afterEach(() => {
   vi.doUnmock('fs');
@@ -13,6 +66,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.resetModules();
+  delete nativeRequire.cache[identityPath];
 });
 
 describe('process start identity cache', () => {
@@ -44,6 +98,17 @@ describe('process start identity cache', () => {
     let macReads = 0;
     let windowsPowerShellReads = 0;
 
+    if (process.platform === 'win32') {
+      const original = nativeChildProcess.spawnSync;
+      vi.spyOn(nativeChildProcess, 'spawnSync').mockImplementation((...args) => {
+        windowsPowerShellReads += 1;
+        if (windowsPowerShellReads === 1) {
+          return { status: 1, stdout: '', stderr: '', output: [], pid: 0, signal: null } as unknown as ReturnType<typeof nativeChildProcess.spawnSync>;
+        }
+        return Reflect.apply(original, nativeChildProcess, args);
+      });
+    }
+
     vi.doMock('fs', () => ({
       ...actualFs,
       readFileSync: (...args: unknown[]) => {
@@ -67,16 +132,6 @@ describe('process start identity cache', () => {
           macReads += 1;
           if (macReads === 1) throw new Error('transient ps failure');
           return 'Fri Apr 17 12:00:00 2026\n';
-        }
-        if (process.platform === 'win32' && command === 'powershell') {
-          windowsPowerShellReads += 1;
-          if (windowsPowerShellReads === 1) {
-            throw new Error('transient PowerShell failure');
-          }
-          return '20260417120000.123456+000\n';
-        }
-        if (process.platform === 'win32' && command === 'wmic') {
-          throw new Error('transient WMIC failure');
         }
         return Reflect.apply(
           actualChildProcess.execFileSync,
@@ -152,17 +207,9 @@ describe('process start identity cache', () => {
       execFile,
       execFileSync,
     }));
-    const queryCurrentProcessStartIdentity = vi.fn(async () =>
-      `ticks:${ticks}`,
-    );
-    const close = vi.fn();
-    const observeHostDeliveryAbort = vi.fn(async () => ({
-      queryCurrentProcessStartIdentity,
-      close,
-    }));
-    vi.doMock('../../scripts/lib/host-delivery-ack.mjs', () => ({
-      observeHostDeliveryAbort,
-    }));
+    const runner = mockRunnerIdentity(`ticks:${ticks}`);
+    const spawnSync = vi.spyOn(nativeChildProcess, 'spawnSync');
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
     vi.stubEnv('OMC_RUNNER_HOST_DELIVERY_ACK', '1');
     vi.resetModules();
     const {
@@ -170,16 +217,23 @@ describe('process start identity cache', () => {
       warmCurrentProcessStartIdentitySyncCache,
     } = await import('../platform/process-utils.js');
 
-    await expect(warmCurrentProcessStartIdentitySyncCache({
-      deadlineAt: Date.now() + 1_000,
-    })).resolves.toBe(true);
-    expect(observeHostDeliveryAbort).toHaveBeenCalledWith();
-    expect(queryCurrentProcessStartIdentity).toHaveBeenCalledWith();
-    expect(close).toHaveBeenCalledWith();
-    expect(getProcessStartIdentitySync(process.pid)).toBe(expected);
-    expect(execFile).not.toHaveBeenCalled();
-    expect(execFileSync).not.toHaveBeenCalled();
-    platform.mockRestore();
+    try {
+      await expect(warmCurrentProcessStartIdentitySyncCache({
+        deadlineAt: Date.now() + 1_000,
+      })).resolves.toBe(true);
+      expect(runner.send).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'process-identity-request', pid: process.pid }),
+        expect.any(Function),
+      );
+      expect(process.listenerCount('message')).toBe(runner.listeners);
+      expect(getProcessStartIdentitySync(process.pid)).toBe(expected);
+      expect(execFile).not.toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(spawnSync).not.toHaveBeenCalled();
+    } finally {
+      runner.restore();
+      platform.mockRestore();
+    }
   });
 
   it('does not prime an invalid runner-brokered Windows identity', async () => {
@@ -198,13 +252,9 @@ describe('process start identity cache', () => {
       execFile,
       execFileSync,
     }));
-    const close = vi.fn();
-    vi.doMock('../../scripts/lib/host-delivery-ack.mjs', () => ({
-      observeHostDeliveryAbort: async () => ({
-        queryCurrentProcessStartIdentity: async () => 'ticks:0',
-        close,
-      }),
-    }));
+    const runner = mockRunnerIdentity('ticks:0');
+    const spawnSync = mockSyncIdentity();
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
     vi.stubEnv('OMC_RUNNER_HOST_DELIVERY_ACK', '1');
     vi.resetModules();
     const {
@@ -212,17 +262,22 @@ describe('process start identity cache', () => {
       warmCurrentProcessStartIdentitySyncCache,
     } = await import('../platform/process-utils.js');
 
-    await expect(warmCurrentProcessStartIdentitySyncCache({
-      deadlineAt: Date.now() + 1_000,
-    })).resolves.toBe(false);
-    expect(close).toHaveBeenCalledWith();
-    expect(execFile).not.toHaveBeenCalled();
-    expect(execFileSync).not.toHaveBeenCalled();
-    expect(getProcessStartIdentitySync(process.pid)).toBe(
-      parseWindowsProcessStartIdentity(dmtf),
-    );
-    expect(execFileSync).toHaveBeenCalledTimes(1);
-    platform.mockRestore();
+    try {
+      await expect(warmCurrentProcessStartIdentitySyncCache({
+        deadlineAt: Date.now() + 1_000,
+      })).resolves.toBe(false);
+      expect(runner.send).toHaveBeenCalledTimes(1);
+      expect(process.listenerCount('message')).toBe(runner.listeners);
+      expect(execFile).not.toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(getProcessStartIdentitySync(process.pid)).toBe(
+        parseWindowsProcessStartIdentity(dmtf),
+      );
+      expect(spawnSync).toHaveBeenCalledTimes(1);
+    } finally {
+      runner.restore();
+      platform.mockRestore();
+    }
   });
 
   it('warms the current Windows sync cache with exact canonical microseconds', async () => {
@@ -248,13 +303,14 @@ describe('process start identity cache', () => {
         throw new TypeError('execFile callback missing');
       }
       queueMicrotask(() => callback(null, `${ticks}\n`, ''));
-      return { pid: 4321 };
+      return fakeIdentityChild(4321);
     });
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
       execFileSync,
     }));
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
     vi.stubEnv('OMC_RUNNER_HOST_DELIVERY_ACK', '0');
     vi.resetModules();
     const {
@@ -295,9 +351,9 @@ describe('process start identity cache', () => {
       )).toBe('locked');
       expect(spawned).toEqual([4321]);
       expect(untrustedIdentityProvider).not.toHaveBeenCalled();
-      expect(execFile).toHaveBeenCalledTimes(3);
+      expect(execFile).toHaveBeenCalledTimes(1);
       expect(execFile).toHaveBeenCalledWith(
-        'pwsh',
+        'powershell',
         [
           '-NoLogo',
           '-NoProfile',
@@ -308,7 +364,7 @@ describe('process start identity cache', () => {
           ),
         ],
         expect.objectContaining({
-          signal: undefined,
+          signal: expect.any(AbortSignal),
           windowsHide: true,
         }),
         expect.any(Function),
@@ -320,7 +376,7 @@ describe('process start identity cache', () => {
     }
   });
 
-  it('falls back to Windows PowerShell when PowerShell Core is unavailable', async () => {
+  it('falls back to PowerShell Core when Windows PowerShell is unavailable', async () => {
     const actualChildProcess = await vi.importActual<
       typeof import('child_process')
     >('child_process');
@@ -346,9 +402,9 @@ describe('process start identity cache', () => {
       }
       commands.push(command);
       queueMicrotask(() => {
-        if (command === 'pwsh') {
+        if (command === 'powershell') {
           callback(
-            Object.assign(new Error('pwsh unavailable'), { code: 'ENOENT' }),
+            Object.assign(new Error('powershell unavailable'), { code: 'ENOENT' }),
             '',
             '',
           );
@@ -356,13 +412,14 @@ describe('process start identity cache', () => {
         }
         callback(null, `${ticks}\n`, '');
       });
-      return { pid: command === 'pwsh' ? 4325 : 4326 };
+      return fakeIdentityChild(command === 'powershell' ? 4325 : 4326);
     });
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
       execFileSync,
     }));
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
     vi.resetModules();
     const {
       getProcessStartIdentitySync,
@@ -374,7 +431,7 @@ describe('process start identity cache', () => {
       deadlineAt: Date.now() + 1_000,
       onProbeSpawn: (pid) => spawned.push(pid),
     })).resolves.toBe(true);
-    expect(commands).toEqual(['pwsh', 'powershell']);
+    expect(commands).toEqual(['powershell', 'pwsh']);
     expect(spawned).toEqual([4325, 4326]);
     expect(getProcessStartIdentitySync(process.pid)).toBe(expected);
     expect(execFileSync).not.toHaveBeenCalled();
@@ -396,13 +453,15 @@ describe('process start identity cache', () => {
         throw new TypeError('execFile callback missing');
       }
       queueMicrotask(() => callback(new Error('probe failed'), '', ''));
-      return { pid: 4322 };
+      return fakeIdentityChild(4322);
     });
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
       execFileSync,
     }));
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
+    const spawnSync = mockSyncIdentity();
     vi.resetModules();
     const {
       getProcessStartIdentitySync,
@@ -413,7 +472,8 @@ describe('process start identity cache', () => {
       deadlineAt: Date.now() + 1_000,
     })).resolves.toBe(false);
     expect(getProcessStartIdentitySync(process.pid)).toBe(expected);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).not.toHaveBeenCalled();
 
     vi.resetModules();
     vi.stubEnv(
@@ -423,12 +483,14 @@ describe('process start identity cache', () => {
     const fenced = await import('../platform/process-utils.js');
     execFile.mockClear();
     execFileSync.mockClear();
+    spawnSync.mockClear();
     await expect(fenced.warmCurrentProcessStartIdentitySyncCache({
       deadlineAt: Date.now() + 1_000,
     })).resolves.toBe(false);
     expect(fenced.getProcessStartIdentitySync(process.pid)).toBeNull();
     expect(execFile).not.toHaveBeenCalled();
     expect(execFileSync).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
     platform.mockRestore();
   });
 
@@ -451,13 +513,14 @@ describe('process start identity cache', () => {
         throw new TypeError('execFile callback missing');
       }
       queueMicrotask(() => callback(null, `${ticks}\n`, ''));
-      return { pid: 4323 };
+      return fakeIdentityChild(4323);
     });
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
       execFileSync,
     }));
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
     vi.resetModules();
     const {
       getProcessStartIdentitySync,
@@ -471,7 +534,10 @@ describe('process start identity cache', () => {
     expect(getProcessStartIdentitySync(4242)).toBe(
       parseWindowsProcessStartIdentity(foreignDmtf),
     );
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(getProcessStartIdentitySync(4242)).toBe(
+      parseWindowsProcessStartIdentity(foreignDmtf),
+    );
+    expect(execFileSync).toHaveBeenCalledTimes(2);
     platform.mockRestore();
   });
 
@@ -502,13 +568,15 @@ describe('process start identity cache', () => {
           '',
         ));
       }, { once: true });
-      return { pid: 4324 };
+      return fakeIdentityChild(4324);
     });
     vi.doMock('child_process', () => ({
       ...actualChildProcess,
       execFile,
       execFileSync,
     }));
+    vi.spyOn(nativeChildProcess, 'execFile').mockImplementation(execFile as never);
+    const spawnSync = mockSyncIdentity();
     vi.resetModules();
     const {
       getProcessStartIdentitySync,
@@ -525,7 +593,8 @@ describe('process start identity cache', () => {
     expect(getProcessStartIdentitySync(process.pid)).toBe(
       parseWindowsProcessStartIdentity(dmtf),
     );
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).not.toHaveBeenCalled();
     platform.mockRestore();
   });
 

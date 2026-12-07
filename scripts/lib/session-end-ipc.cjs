@@ -138,8 +138,7 @@ function fileBuildSignature(file) {
   }
 }
 
-function pluginBuildKey(pluginRoot) {
-  const canonicalRoot = canonicalPath(pluginRoot);
+function pluginBuildKeyFromCanonical(canonicalRoot) {
   let version = 'unknown';
   try {
     const packageJson = JSON.parse(
@@ -156,6 +155,10 @@ function pluginBuildKey(pluginRoot) {
     path.join(canonicalRoot, 'dist', 'hooks', 'wiki', 'session-hooks.js'),
   ].map(fileBuildSignature);
   return sha256([canonicalRoot, version, ...signatures].join('\0'));
+}
+
+function pluginBuildKey(pluginRoot) {
+  return pluginBuildKeyFromCanonical(canonicalPath(pluginRoot));
 }
 
 function sessionEndScopeKey(directory) {
@@ -192,8 +195,8 @@ function resolveResidentContext({
   validateSessionId(sessionId);
   const canonicalPluginRoot = canonicalPath(pluginRoot);
   const worktreeRoot = findWorktreeScope(directory);
-  const buildKey = pluginBuildKey(canonicalPluginRoot);
-  const scopeKey = sessionEndScopeKey(worktreeRoot);
+  const buildKey = pluginBuildKeyFromCanonical(canonicalPluginRoot);
+  const scopeKey = sha256(worktreeRoot);
   const sessionKey = sha256(sessionId);
   const root = runtimeRoot(env);
   const contextDir = path.join(
@@ -291,6 +294,7 @@ function assertPrivateRegularFile(file, maxBytes = Number.POSITIVE_INFINITY) {
 }
 
 function fsyncDirectory(directory) {
+  if (process.platform === 'win32') return;
   let fd;
   try {
     fd = fs.openSync(directory, fs.constants.O_RDONLY);
@@ -315,8 +319,35 @@ function writeAll(fd, bytes) {
   }
 }
 
-function atomicWritePrivateFile(file, bytes) {
-  ensurePrivateDirectory(path.dirname(file));
+function renameSyncWithRetry(source, destination, maxAttempts = 15, delayMs = 3) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(source, destination);
+      return;
+    } catch (error) {
+      if (
+        process.platform !== 'win32'
+        || !['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)
+        || attempt >= maxAttempts
+      ) {
+        throw error;
+      }
+      try {
+        const waitMs = Math.min(15, delayMs * attempt);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+      } catch {
+        // Retry immediately if synchronous waiting is unavailable.
+      }
+    }
+  }
+}
+
+function atomicWritePrivateFile(
+  file,
+  bytes,
+  { skipEnsureDir = false } = {},
+) {
+  if (!skipEnsureDir) ensurePrivateDirectory(path.dirname(file));
   const temporary = path.join(
     path.dirname(file),
     `.${path.basename(file)}.${crypto.randomBytes(12).toString('hex')}.tmp`,
@@ -333,7 +364,7 @@ function atomicWritePrivateFile(file, bytes) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(temporary, file);
+    renameSyncWithRetry(temporary, file);
     renamed = true;
     fsyncDirectory(path.dirname(file));
   } finally {
@@ -346,8 +377,8 @@ function atomicWritePrivateFile(file, bytes) {
   }
 }
 
-function atomicWritePrivateJson(file, value) {
-  atomicWritePrivateFile(file, Buffer.from(JSON.stringify(value), 'utf8'));
+function atomicWritePrivateJson(file, value, options) {
+  atomicWritePrivateFile(file, Buffer.from(JSON.stringify(value), 'utf8'), options);
 }
 
 function readPrivateJson(file, maxBytes = MAX_HEADER_BYTES) {
@@ -591,7 +622,7 @@ function publishSessionEndFrame(context, {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(temporary, readyPath);
+    renameSyncWithRetry(temporary, readyPath);
     renamed = true;
     fsyncDirectory(context.readyDir);
   } finally {
@@ -724,14 +755,22 @@ function buildSignedRequest(control, context, published, env = process.env) {
     nonce: crypto.randomBytes(16).toString('hex'),
     env: {},
   };
+  const maxBodyBytes = MAX_IPC_FRAME_BYTES - 4;
+  const placeholderMac = '0'.repeat(64);
+  let currentBytes = Buffer.byteLength(
+    JSON.stringify({ ...base, mac: placeholderMac }),
+    'utf8',
+  );
+  let envCount = 0;
   for (const [key, value] of Object.entries(collectEnvironmentDelta(env))) {
-    const candidate = { ...base, env: { ...base.env, [key]: value } };
-    candidate.mac = signObject(control.token, candidate);
-    try {
-      encodeIpcFrame(candidate);
+    const entryBytes = (envCount > 0 ? 1 : 0)
+      + Buffer.byteLength(JSON.stringify(key), 'utf8')
+      + 1
+      + Buffer.byteLength(JSON.stringify(value), 'utf8');
+    if (currentBytes + entryBytes <= maxBodyBytes) {
       base.env[key] = value;
-    } catch {
-      // Keep the authenticated request within the mandatory single-frame cap.
+      currentBytes += entryBytes;
+      envCount += 1;
     }
   }
   base.mac = signObject(control.token, base);
@@ -938,6 +977,7 @@ module.exports = {
   readControl,
   readPrivateJson,
   readSpoolFrame,
+  renameSyncWithRetry,
   resolveResidentContext,
   runtimeRoot,
   sessionEndScopeKey,

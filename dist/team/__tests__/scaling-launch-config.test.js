@@ -127,6 +127,8 @@ const gitWorktreeMocks = vi.hoisted(() => ({
     prepareWorkerWorktreeForRemoval: vi.fn(),
 }));
 const workerLaunchMocks = vi.hoisted(() => ({
+    addToWorkerLaunchFencedCapture: vi.fn(async (_attempt, _items) => true),
+    discardWorkerLaunchFencedCapture: vi.fn(async (_attempt) => undefined),
     loadWorkerLaunchAttempt: vi.fn(async () => ({ attempt_id: 'attempt-loaded', currentPath: '/tmp/current', decisionPath: '/tmp/decision', startedPath: '/tmp/started' })),
     isWorkerLaunchAttemptAccepted: vi.fn(async () => true),
     retireWorkerLaunchAttempt: vi.fn(async () => true),
@@ -674,7 +676,7 @@ describe('scaleUp launch config', () => {
             created: false,
             reused: true,
         });
-        expect(workerLaunchMocks.retireAndCleanupCurrentWorkerLaunchAttempt).toHaveBeenCalledWith(expect.objectContaining({ attempt_id: 'attempt-loaded' }), 'scale_down', expect.any(Function));
+        expect(workerLaunchMocks.retireAndCleanupCurrentWorkerLaunchAttempt).toHaveBeenCalledWith(expect.objectContaining({ attempt_id: 'attempt-loaded' }), 'scale_down', expect.any(Function), expect.any(Function));
         expect(tmuxSessionMocks.killOwnedWorkerPane).not.toHaveBeenCalled();
     });
     it('preserves pane and state when scale-down launch ownership is not accepted', async () => {

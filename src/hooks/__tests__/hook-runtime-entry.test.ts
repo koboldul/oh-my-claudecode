@@ -82,6 +82,46 @@ const AGENT_ADAPTER_CASES: AgentAdapterCase[] = [
 ];
 
 describe('hook runtime entry legacy processor adapter', () => {
+  it.each([
+    { hook_event_name: 'PostToolUseFailure', session_id: 'pool-session', tool_use_id: 'failed-call' },
+    { hookName: 'postToolUseFailure', sessionId: 'pool-session', toolCallId: 'failed-call' },
+  ])('preserves metadata-only failed-call identity through the canonical adapter: %j', async (payload) => {
+    const received: LegacyProcessorInput[] = [];
+    await runHookPayload('post-tool-use-failure', {
+      ...payload,
+      cwd: process.cwd(),
+    }, (unit, envelope) => {
+      received.push(buildLegacyProcessorInput(envelope, unit));
+      return { continue: true };
+    });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      toolUseId: 'failed-call',
+      eventPayload: { toolUseId: 'failed-call' },
+    });
+    expect(received[0].toolName).toBeUndefined();
+  });
+
+  it('does not apply an envelope-wide failed-call identity to a Copilot batch', async () => {
+    const received: LegacyProcessorInput[] = [];
+    await runHookPayload('post-tool-use-failure', {
+      ...loadFixture('copilot-1.0.72-1', 'preToolUse'),
+      toolUseId: 'unscoped-failed-call',
+    }, (unit, envelope) => {
+      received.push(buildLegacyProcessorInput(envelope, unit));
+      return { continue: true };
+    });
+
+    expect(received.map(input => input.toolUseId)).toEqual([
+      '<tool-call-id-1>',
+      '<tool-call-id-2>',
+    ]);
+    for (const input of received) {
+      expect(input.eventPayload.toolUseId).toBeUndefined();
+    }
+  });
+
   it('builds one canonical legacy processor input for every Copilot batch call', async () => {
     const received: LegacyProcessorInput[] = [];
     const contextWindow = { used_percentage: 73 };

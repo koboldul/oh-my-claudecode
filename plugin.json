@@ -1,6 +1,6 @@
 {
   "name": "oh-my-claudecode",
-  "version": "5.8.9",
+  "version": "5.8.10",
   "description": "Multi-agent orchestration system for GitHub Copilot CLI",
   "author": {
     "name": "oh-my-claudecode contributors"
@@ -50,6 +50,7 @@
     "./skills-copilot/ralph/",
     "./skills-copilot/ralplan/",
     "./skills-copilot/refit/",
+    "./skills-copilot/reframe/",
     "./skills-copilot/release/",
     "./skills-copilot/remember/",
     "./skills-copilot/research/",
