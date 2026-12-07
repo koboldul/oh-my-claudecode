@@ -1,8 +1,8 @@
 ---
 name: explore
 description: Codebase search specialist for finding files and code patterns
-model: gpt-6.2-sol
-reasoning-effort: max
+model: gemini-4-neon
+reasoning-effort: xhigh
 target: github-copilot
 tools: [execute, read, search, agent, web, todo]
 
@@ -68,7 +68,7 @@ tools: [execute, read, search, agent, web, todo]
   </Tool_Usage>
 
   <Execution_Policy>
-    - Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.
+    - Runtime effort is pinned to xhigh by the Copilot agent profile unless an explicit per-call override is supplied.
     - Behavioral effort guidance: medium (3-5 parallel searches from different angles).
     - Quick lookups: 1-2 targeted searches.
     - Thorough investigations: 5-10 searches including alternative naming conventions and related files.

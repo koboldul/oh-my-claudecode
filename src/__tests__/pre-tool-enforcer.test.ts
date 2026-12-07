@@ -2681,12 +2681,12 @@ describe('pre-tool-enforcer Copilot-host subagent defaults', () => {
   }
 
   it.each([
-    ['executor', 'gpt-6.1-terra'],
-    ['test-engineer', 'gpt-6-luna'],
-    ['code-reviewer', 'gpt-6.2-sol'],
-    ['architect', 'gpt-6.2-astra'],
-    ['security-reviewer', 'gpt-6.2-astra'],
-  ])('defaults %s to its agent profile with max reasoning', (agent, expectedModel) => {
+    ['executor', 'gpt-6.1-terra', 'max'],
+    ['test-engineer', 'gpt-6.1-terra', 'max'],
+    ['code-reviewer', 'gemini-4-neon', 'xhigh'],
+    ['architect', 'gpt-6.2-astra', 'max'],
+    ['security-reviewer', 'gpt-6.2-astra', 'max'],
+  ])('defaults %s to its agent profile with pinned reasoning effort', (agent, expectedModel, expectedEffort) => {
     const output = run({
       tool_name: 'Task',
       toolInput: {
@@ -2699,15 +2699,15 @@ describe('pre-tool-enforcer Copilot-host subagent defaults', () => {
 
     expect(updatedInput(output)).toMatchObject({
       model: expectedModel,
-      reasoning_effort: 'max',
+      reasoning_effort: expectedEffort,
     });
   });
 
   it.each([
-    ['deep-executor', 'gpt-6.1-terra'],
-    ['tdd-guide', 'gpt-6-luna'],
-    ['api-reviewer', 'gpt-6.2-sol'],
-  ])('uses the canonical profile for Agent payloads with the %s alias', (agent, expectedModel) => {
+    ['deep-executor', 'gpt-6.1-terra', 'max'],
+    ['tdd-guide', 'gpt-6.1-terra', 'max'],
+    ['api-reviewer', 'gemini-4-neon', 'xhigh'],
+  ])('uses the canonical profile for Agent payloads with the %s alias', (agent, expectedModel, expectedEffort) => {
     const output = run({
       tool_name: 'Agent',
       toolInput: {
@@ -2720,7 +2720,7 @@ describe('pre-tool-enforcer Copilot-host subagent defaults', () => {
 
     expect(updatedInput(output)).toMatchObject({
       model: expectedModel,
-      reasoning_effort: 'max',
+      reasoning_effort: expectedEffort,
     });
   });
 
@@ -2756,12 +2756,49 @@ describe('pre-tool-enforcer Copilot-host subagent defaults', () => {
     });
     expect(updatedInput(output)).toMatchObject({
       agent_type: 'oh-my-claudecode:explore',
-      model: 'gpt-6.2-sol',
-      reasoning_effort: 'max',
+      model: 'gemini-4-neon',
+      reasoning_effort: 'xhigh',
     });
     expect(output.additionalContext).toContain(
-      'Spawning agent: oh-my-claudecode:explore (gpt-6.2-sol) [BACKGROUND]',
+      'Spawning agent: oh-my-claudecode:explore (gemini-4-neon) [BACKGROUND]',
     );
+  });
+
+  it('uses provider default reasoning effort when overriding a gemini-4-neon profile model explicitly', () => {
+    const output = run({
+      tool_name: 'Task',
+      toolInput: {
+        subagent_type: 'oh-my-claudecode:explore',
+        model: 'gpt-6.1-terra',
+        prompt: 'Find the symbol',
+        description: 'Find symbol',
+      },
+      session_id: 'copilot-gemini-model-override',
+    });
+
+    expect(updatedInput(output)).toMatchObject({
+      model: 'gpt-6.1-terra',
+      reasoning_effort: 'max',
+    });
+  });
+
+  it('honors OMC_COPILOT_REASONING_EFFORT override over gemini-4-neon profile xhigh', () => {
+    const output = run({
+      tool_name: 'Task',
+      toolInput: {
+        subagent_type: 'oh-my-claudecode:explore',
+        prompt: 'Find the symbol',
+        description: 'Find symbol',
+      },
+      session_id: 'copilot-gemini-effort-override',
+    }, {
+      OMC_COPILOT_REASONING_EFFORT: 'high',
+    });
+
+    expect(updatedInput(output)).toMatchObject({
+      model: 'gemini-4-neon',
+      reasoning_effort: 'high',
+    });
   });
 
   it.each(['executor', 'test-engineer'])('preserves explicit per-call model and reasoning effort for %s', (agent) => {
@@ -2782,7 +2819,7 @@ describe('pre-tool-enforcer Copilot-host subagent defaults', () => {
 
   it.each([
     ['executor', 'gpt-6.1-terra'],
-    ['test-engineer', 'gpt-6-luna'],
+    ['test-engineer', 'gpt-6.1-terra'],
   ])('fills only the missing field when one explicit choice is present for %s', (agent, expectedModel) => {
     const modelExplicit = run({
       tool_name: 'Task',

@@ -1,8 +1,8 @@
 ---
 name: analyst
 description: Pre-planning consultant for requirements analysis
-model: gpt-6.2-sol
-reasoning-effort: max
+model: gemini-4-neon
+reasoning-effort: xhigh
 target: github-copilot
 tools: [execute, read, search, agent, web, todo]
 
@@ -50,7 +50,7 @@ tools: [execute, read, search, agent, web, todo]
   </Tool_Usage>
 
   <Execution_Policy>
-    - Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.
+    - Runtime effort is pinned to xhigh by the Copilot agent profile unless an explicit per-call override is supplied.
     - Behavioral effort guidance: high (thorough gap analysis).
     - Stop when all requirement categories have been evaluated and findings are prioritized.
   </Execution_Policy>

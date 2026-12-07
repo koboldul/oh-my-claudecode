@@ -70,6 +70,7 @@ export interface PreToolCopilotDefaultsSnapshot {
   readonly model: string;
   readonly modelOverride?: string;
   readonly reasoningEffort: string;
+  readonly reasoningEffortOverride?: string;
   readonly warning: string;
 }
 
@@ -82,6 +83,7 @@ export interface PreToolModelRoutingSnapshot {
   readonly useVertex: boolean;
   readonly configuredAgentModels: Readonly<Record<string, string | null>>;
   readonly agentDefinitionModels: Readonly<Record<string, string | null>>;
+  readonly agentDefinitionReasoningEfforts?: Readonly<Record<string, string | null>>;
   readonly copilotDefaults: PreToolCopilotDefaultsSnapshot;
   readonly tierEnvironment: Readonly<Record<string, string>>;
 }

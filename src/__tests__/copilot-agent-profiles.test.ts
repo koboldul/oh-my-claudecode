@@ -51,12 +51,15 @@ describe('Copilot-specific agent profiles', () => {
         : ['architect.md', 'security-reviewer.md'].includes(sourceFile)
           ? 'gpt-6.2-astra'
           : sourceModel.toLowerCase().includes('sonnet')
-            ? 'gpt-6-luna'
-            : 'gpt-6.2-sol';
+            ? 'gpt-6.1-terra'
+            : 'gemini-4-neon';
+      const expectedReasoningEffort = expectedModel === 'gemini-4-neon'
+        ? 'xhigh'
+        : 'max';
 
       expect(generated).toBe(beforeGeneration[outputFile]);
       expect(generated).toMatch(new RegExp(`^model: ${expectedModel}$`, 'm'));
-      expect(generated).toMatch(/^reasoning-effort: max$/m);
+      expect(generated).toMatch(new RegExp(`^reasoning-effort: ${expectedReasoningEffort}$`, 'm'));
       expect(generated).toMatch(/^target: github-copilot$/m);
       expect(generated).not.toMatch(/^model: (?:haiku|sonnet|opus|fable|claude-opus-5)$/m);
       expect(generated).not.toContain('Runtime effort inherits from the parent Claude Code session');

@@ -14,9 +14,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_DIR = join(ROOT, 'agents');
 const OUTPUT_DIR = join(ROOT, 'agents-copilot');
-const COPILOT_SOL_MODEL = 'gpt-6.2-sol';
-const COPILOT_LUNA_MODEL = 'gpt-6-luna';
-const COPILOT_REASONING_EFFORT = 'max';
+const COPILOT_SONNET_MODEL = 'gpt-6.1-terra';
+const COPILOT_REMAINING_MODEL = 'gemini-4-neon';
+const COPILOT_MAX_REASONING_EFFORT = 'max';
+const COPILOT_GEMINI_REASONING_EFFORT = 'xhigh';
 const CLAUDE_DESKTOP_TOOLS = new Set([
   'artifact',
   'artifactcomments',
@@ -30,15 +31,21 @@ const CLAUDE_DESKTOP_TOOLS = new Set([
 
 function getCopilotModel(frontmatter) {
   if (/^name:\s*executor\s*$/m.test(frontmatter)) {
-    return 'gpt-6.1-terra';
+    return COPILOT_SONNET_MODEL;
   }
   if (/^name:\s*(?:architect|security-reviewer)\s*$/m.test(frontmatter)) {
     return 'gpt-6.2-astra';
   }
   const sourceModel = frontmatter.match(/^model:\s*(\S+)/m)?.[1] ?? '';
   return sourceModel.toLowerCase().includes('sonnet')
-    ? COPILOT_LUNA_MODEL
-    : COPILOT_SOL_MODEL;
+    ? COPILOT_SONNET_MODEL
+    : COPILOT_REMAINING_MODEL;
+}
+
+function getCopilotReasoningEffort(copilotModel) {
+  return copilotModel === COPILOT_REMAINING_MODEL
+    ? COPILOT_GEMINI_REASONING_EFFORT
+    : COPILOT_MAX_REASONING_EFFORT;
 }
 
 function rewriteDescription(frontmatter) {
@@ -52,12 +59,12 @@ function rewriteDescription(frontmatter) {
   );
 }
 
-function rewriteCopilotBody(body) {
+function rewriteCopilotBody(body, reasoningEffort) {
   return body
     .replace(/Task\(subagent_type=/g, 'Task(agent_type=')
     .replace(
       /Runtime effort inherits from the parent Claude Code session; no bundled agent frontmatter pins an effort override\./g,
-      'Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.',
+      `Runtime effort is pinned to ${reasoningEffort} by the Copilot agent profile unless an explicit per-call override is supplied.`,
     )
     .replace(
       /Spawn explore agent \(model=haiku\)/g,
@@ -85,6 +92,7 @@ export function transformCopilotAgent(source, sourceName = 'agent.md') {
   }
 
   const copilotModel = getCopilotModel(frontmatter);
+  const copilotReasoningEffort = getCopilotReasoningEffort(copilotModel);
   frontmatter = frontmatter
     .replace(/^model:\s*\S+.*$/m, `model: ${copilotModel}`)
     .replace(/^reasoning-effort:\s*\S+.*\r?\n?/m, '')
@@ -113,10 +121,10 @@ export function transformCopilotAgent(source, sourceName = 'agent.md') {
     : '';
   frontmatter = frontmatter.replace(
     modelLine,
-    `${modelLine}\nreasoning-effort: ${COPILOT_REASONING_EFFORT}\ntarget: github-copilot${toolsLine}`,
+    `${modelLine}\nreasoning-effort: ${copilotReasoningEffort}\ntarget: github-copilot${toolsLine}`,
   );
 
-  return `---\n${frontmatter}\n---${rewriteCopilotBody(match[2].replace(/\r\n/g, '\n'))}`;
+  return `---\n${frontmatter}\n---${rewriteCopilotBody(match[2].replace(/\r\n/g, '\n'), copilotReasoningEffort)}`;
 }
 
 export function generateCopilotAgents() {

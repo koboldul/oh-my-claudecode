@@ -342,24 +342,34 @@ export function evaluateModelRouting(call, envelope, snapshot) {
             return { warning: '' };
         const updatedInput = { ...input };
         const patch = {};
+        const canonicalAgent = normalizeAgentType(agentType);
+        const configuredModel = snapshot.modelRouting.configuredAgentModels[canonicalAgent];
+        const defaults = snapshot.modelRouting.copilotDefaults;
+        const profileModel = snapshot.modelRouting.agentDefinitionModels[canonicalAgent];
+        const profileReasoningEffort = snapshot.modelRouting.agentDefinitionReasoningEfforts?.[canonicalAgent];
+        let usedProfileModel = Boolean(profileModel && toolModel === profileModel);
         if (!hasExplicitModel) {
-            const canonicalAgent = normalizeAgentType(agentType);
-            const configuredModel = snapshot.modelRouting.configuredAgentModels[canonicalAgent];
-            const defaults = snapshot.modelRouting.copilotDefaults;
             const model = configuredModel !== 'inherit'
                 ? configuredModel
                     || defaults.modelOverride
-                    || snapshot.modelRouting.agentDefinitionModels[canonicalAgent]
+                    || profileModel
                     || defaults.model
                 : defaults.model;
+            usedProfileModel =
+                configuredModel !== 'inherit'
+                    && !configuredModel
+                    && !defaults.modelOverride
+                    && Boolean(profileModel);
             updatedInput.model = model;
             patch.model = model;
         }
         if (!hasExplicitReasoning) {
-            updatedInput.reasoning_effort =
-                snapshot.modelRouting.copilotDefaults.reasoningEffort;
-            patch.reasoning_effort =
-                snapshot.modelRouting.copilotDefaults.reasoningEffort;
+            const reasoningEffort = defaults.reasoningEffortOverride
+                || (!defaults.warning && usedProfileModel && profileReasoningEffort
+                    ? profileReasoningEffort
+                    : defaults.reasoningEffort);
+            updatedInput.reasoning_effort = reasoningEffort;
+            patch.reasoning_effort = reasoningEffort;
         }
         return {
             updatedInput,

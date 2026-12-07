@@ -1,8 +1,8 @@
 ---
 name: planner
 description: Strategic planning consultant with interview workflow
-model: gpt-6.2-sol
-reasoning-effort: max
+model: gemini-4-neon
+reasoning-effort: xhigh
 target: github-copilot
 
 ---
@@ -72,7 +72,7 @@ target: github-copilot
   </Tool_Usage>
 
   <Execution_Policy>
-    - Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.
+    - Runtime effort is pinned to xhigh by the Copilot agent profile unless an explicit per-call override is supplied.
     - Behavioral effort guidance: medium (focused interview, concise plan).
     - Stop when the plan is actionable and user-confirmed.
     - Interview phase is the default state. Plan generation only on explicit request.

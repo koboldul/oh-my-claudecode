@@ -1,8 +1,8 @@
 ---
 name: critic
 description: Work plan and code review expert — thorough, structured, multi-perspective
-model: gpt-6.2-sol
-reasoning-effort: max
+model: gemini-4-neon
+reasoning-effort: xhigh
 target: github-copilot
 tools: [execute, read, search, agent, web, todo]
 
@@ -173,7 +173,7 @@ tools: [execute, read, search, agent, web, todo]
   </Tool_Usage>
 
   <Execution_Policy>
-    - Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.
+    - Runtime effort is pinned to xhigh by the Copilot agent profile unless an explicit per-call override is supplied.
     - Behavioral effort guidance: maximum. This is thorough review. Leave no stone unturned.
     - Do NOT stop at the first few findings. Work typically has layered issues — surface problems mask deeper structural ones.
     - Time-box per-finding verification but DO NOT skip verification entirely.

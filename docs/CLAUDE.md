@@ -20,7 +20,7 @@ Route code to `executor`. Under Claude Code, use `model=opus` for complex work; 
 </delegation_rules>
 
 <model_routing>
-`haiku` (quick lookups), `sonnet` (standard), `opus` (architecture, deep analysis), `fable` (Claude Fable 5, above Opus). Copilot agent profiles pin `executor` to `gpt-6.1-terra`, `architect` and `security-reviewer` to `gpt-6.2-astra`, other Sonnet-tier agents to `gpt-6-luna`, and remaining agents to `gpt-6.2-sol`, all with `max` reasoning. `omc ask copilot` defaults to `gpt-6.1-terra`; Copilot team workers still default to `gpt-5.6-sol`.
+`haiku` (quick lookups), `sonnet` (standard), `opus` (architecture, deep analysis), `fable` (Claude Fable 5, above Opus). Copilot agent profiles pin `executor` and Sonnet-tier agents to `gpt-6.1-terra` (`max` reasoning), `architect` and `security-reviewer` to `gpt-6.2-astra` (`max` reasoning), and remaining agents to `gemini-4-neon` (`xhigh` reasoning). `omc ask copilot` defaults to `gpt-6.1-terra`; Copilot team workers still default to `gpt-5.6-sol`.
 The session model set via `/model` governs the main loop only; delegated agents run on their pinned tier unless you pass `model` explicitly or set a per-agent `agents.<name>.model` override.
 Direct writes OK for: `~/.claude/**`, `.omc/**`, `.claude/**`, `CLAUDE.md`, `AGENTS.md`.
 </model_routing>
@@ -35,7 +35,7 @@ Detailed agent catalog, tools, team pipeline, commit protocol, and full skill re
 </skills>
 
 <verification>
-Verify before claiming completion. Under Claude Code, size appropriately: small→haiku, standard→sonnet, large/security→opus. Under Copilot, use the pinned agent models above, all at `max` reasoning.
+Verify before claiming completion. Under Claude Code, size appropriately: small→haiku, standard→sonnet, large/security→opus. Under Copilot, use the pinned agent models and reasoning efforts above (`max` for GPT-6 profiles, `xhigh` for `gemini-4-neon`).
 If verification fails, keep iterating.
 </verification>
 
@@ -63,7 +63,7 @@ Kill switches: `DISABLE_OMC`, `OMC_SKIP_HOOKS` (comma-separated).
 </cancellation>
 
 <host_isolation>
-Under GitHub Copilot CLI (`OMC_HOST=copilot`, or `COPILOT_CLI`/`COPILOT_AGENT_SESSION_ID` set), do not require or diagnose `~/.claude`, HUD/statusLine, or `/omc-setup` unless the user explicitly asks to configure Claude Code too. Bundled `oh-my-claudecode:*` agents use the Copilot-specific profiles above, including delegated Task/Agent calls, unless overridden per call, per agent, or through explicit provider configuration. Agents configured with `model: inherit` or lacking a profile model use the Copilot provider default `gpt-5.6-sol`. All retain `max` effort unless explicitly overridden. Use Copilot's plugin manager (`copilot plugin update oh-my-claudecode`) and `/env` to verify/update instead.
+Under GitHub Copilot CLI (`OMC_HOST=copilot`, or `COPILOT_CLI`/`COPILOT_AGENT_SESSION_ID` set), do not require or diagnose `~/.claude`, HUD/statusLine, or `/omc-setup` unless the user explicitly asks to configure Claude Code too. Bundled `oh-my-claudecode:*` agents use the Copilot-specific profiles above, including delegated Task/Agent calls, unless overridden per call, per agent, or through explicit provider configuration. Agents configured with `model: inherit` or lacking a profile model use the Copilot provider default `gpt-5.6-sol`. Profiles retain their pinned effort (`max` for GPT-6 profiles, `xhigh` for `gemini-4-neon`) unless explicitly overridden. Use Copilot's plugin manager (`copilot plugin update oh-my-claudecode`) and `/env` to verify/update instead.
 </host_isolation>
 
 <worktree_paths>

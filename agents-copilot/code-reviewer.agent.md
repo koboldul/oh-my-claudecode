@@ -1,8 +1,8 @@
 ---
 name: code-reviewer
 description: Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy
-model: gpt-6.2-sol
-reasoning-effort: max
+model: gemini-4-neon
+reasoning-effort: xhigh
 target: github-copilot
 tools: [execute, read, search, agent, web, todo]
 
@@ -76,7 +76,7 @@ tools: [execute, read, search, agent, web, todo]
   </Tool_Usage>
 
   <Execution_Policy>
-    - Runtime effort is pinned to max by the Copilot agent profile unless an explicit per-call override is supplied.
+    - Runtime effort is pinned to xhigh by the Copilot agent profile unless an explicit per-call override is supplied.
     - Behavioral effort guidance: high (thorough two-stage review).
     - For trivial changes: brief quality check only.
     - Stop when verdict is clear and all issues are documented with severity and fix suggestions.

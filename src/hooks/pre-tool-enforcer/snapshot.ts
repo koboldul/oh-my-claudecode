@@ -459,16 +459,18 @@ function resolveConfiguredCopilotDefault(
   return '';
 }
 
-function readAgentDefinitionModel(
+function readAgentDefinitionProfile(
   agentType: string,
   host: CanonicalHookEnvelope['host'],
   environment: Readonly<Record<string, string | undefined>>,
   currentDirectory: string,
   readText: (path: string, maxBytes?: number) => string | null,
   runtimePluginRoot?: string,
-): string | null {
+): { model: string | null; reasoningEffort: string | null } {
   const canonical = normalizeAgentType(agentType);
-  if (!/^[a-zA-Z0-9_-]+$/.test(canonical)) return null;
+  if (!/^[a-zA-Z0-9_-]+$/.test(canonical)) {
+    return { model: null, reasoningEffort: null };
+  }
 
   const pluginRoot = stringValue(environment.CLAUDE_PLUGIN_ROOT);
   const candidateRoots = [
@@ -485,13 +487,21 @@ function readAgentDefinitionModel(
     const frontmatter = content.replace(/^\uFEFF/, '').match(
       /^---[\r\n]+([\s\S]*?)[\r\n]+---/,
     );
-    if (!frontmatter) return null;
-    const model = frontmatter[1].match(/^model:\s*(\S+)/m);
-    return model
-      ? model[1].trim().replace(/^["']|["']$/g, '')
+    if (!frontmatter) return { model: null, reasoningEffort: null };
+    const modelMatch = frontmatter[1].match(/^model:\s*(\S+)/m);
+    const model = modelMatch
+      ? modelMatch[1].trim().replace(/^["']|["']$/g, '')
       : null;
+    const effortMatch = frontmatter[1].match(/^reasoning-effort:\s*(\S+)/m);
+    const rawEffort = effortMatch
+      ? effortMatch[1].trim().replace(/^["']|["']$/g, '').toLowerCase()
+      : '';
+    const reasoningEffort = COPILOT_REASONING_EFFORTS.has(rawEffort)
+      ? rawEffort
+      : null;
+    return { model, reasoningEffort };
   }
-  return null;
+  return { model: null, reasoningEffort: null };
 }
 
 function extractTodoCounts(values: readonly unknown[]): {
@@ -1079,17 +1089,27 @@ export function loadPreToolBatchSnapshot(
       resolveConfiguredAgentModel(agentType, projectConfig, userConfig),
     ]),
   );
-  const agentDefinitionModels = Object.fromEntries(
-    agentTypes.map((agentType) => [
+  const agentDefinitionProfiles = agentTypes.map((agentType) => [
+    agentType,
+    readAgentDefinitionProfile(
       agentType,
-      readAgentDefinitionModel(
-        agentType,
-        envelope.host,
-        environment,
-        runtimeDirectory,
-        readText,
-        dependencies.pluginRoot,
-      ),
+      envelope.host,
+      environment,
+      runtimeDirectory,
+      readText,
+      dependencies.pluginRoot,
+    ),
+  ] as const);
+  const agentDefinitionModels = Object.fromEntries(
+    agentDefinitionProfiles.map(([agentType, profile]) => [
+      agentType,
+      profile.model,
+    ]),
+  );
+  const agentDefinitionReasoningEfforts = Object.fromEntries(
+    agentDefinitionProfiles.map(([agentType, profile]) => [
+      agentType,
+      profile.reasoningEffort,
     ]),
   );
 
@@ -1101,13 +1121,15 @@ export function loadPreToolBatchSnapshot(
       projectConfig,
       userConfig,
     );
-  const configuredCopilotEffort = stringValue(
+  const explicitCopilotEffort = stringValue(
     environment.OMC_COPILOT_REASONING_EFFORT,
   ) || resolveConfiguredCopilotDefault(
     'copilotReasoningEffort',
     projectConfig,
     userConfig,
-  ) || COPILOT_DEFAULT_REASONING_EFFORT;
+  );
+  const configuredCopilotEffort =
+    explicitCopilotEffort || COPILOT_DEFAULT_REASONING_EFFORT;
   const normalizedCopilotEffort = configuredCopilotEffort.toLowerCase();
   const copilotEffortValid = COPILOT_REASONING_EFFORTS.has(
     normalizedCopilotEffort,
@@ -1118,6 +1140,9 @@ export function loadPreToolBatchSnapshot(
     reasoningEffort: copilotEffortValid
       ? normalizedCopilotEffort
       : COPILOT_DEFAULT_REASONING_EFFORT,
+    ...(explicitCopilotEffort && copilotEffortValid
+      ? { reasoningEffortOverride: normalizedCopilotEffort }
+      : {}),
     warning: copilotEffortValid
       ? ''
       : `[COPILOT MODEL] Ignoring invalid reasoning effort "${configuredCopilotEffort}". `
@@ -1315,6 +1340,7 @@ export function loadPreToolBatchSnapshot(
       useVertex: isTruthyProviderFlag(environment.CLAUDE_CODE_USE_VERTEX),
       configuredAgentModels,
       agentDefinitionModels,
+      agentDefinitionReasoningEfforts,
       copilotDefaults,
       tierEnvironment: Object.fromEntries(
         Object.entries(environment)
