@@ -254,6 +254,7 @@ function resolveWindowsBinary(binary, env) {
   const result = spawnSync('where', [binary], {
     encoding: 'utf8',
     env,
+    windowsHide: true,
   });
   if (result.status !== 0) return undefined;
   const candidates = result.stdout
@@ -297,6 +298,7 @@ function ensureBinary(provider, binary) {
     encoding: 'utf8',
     env: providerEnv,
     shell: false,
+    windowsHide: true,
   };
   let resolvedBinary = binary;
   let probe = spawnProvider(provider, resolvedBinary, ['--version'], probeOptions);
@@ -434,9 +436,11 @@ async function main() {
         maxBuffer: 10 * 1024 * 1024,
         env: buildProviderEnv(provider),
         shell: false,
+        windowsHide: true,
         // Bound antigravity so an upstream non-TTY hang (#76) fails cleanly instead of
         // blocking forever; agy's own --print-timeout does not work. SIGKILL (not a
         // catchable SIGTERM) guarantees spawnSync returns even if agy traps signals.
+        // Muse `exec` can also hang indefinitely; apply the same timeout bound.
         ...(provider === 'antigravity' ? { timeout: ANTIGRAVITY_TIMEOUT_MS, killSignal: TIMEOUT_KILL_SIGNAL } : {}),
         ...(provider === 'muse' ? { timeout: MUSE_TIMEOUT_MS, killSignal: TIMEOUT_KILL_SIGNAL } : {}),
         ...(pipePromptViaStdin ? { input: prompt } : { stdio: ['ignore', 'pipe', 'pipe'] }),

@@ -1899,7 +1899,9 @@ describe("Stop Hook Blocking Contract", () => {
             tempDir = mkdtempSync(join(tmpdir(), "stop-hook-template-test-"));
             execSync("git init", { cwd: tempDir });
             delete process.env.OMC_STATE_DIR;
-            // Stage the template with the installer's package-bound state-lock bridge.
+            // Stage the template the way the standalone installer does: template
+            // hook and lib, config-dir from scripts/lib, and the state-lock bridge
+            // that the installer provisions in place of the template's state-lock.mjs.
             installRoot = mkdtempSync(join(tmpdir(), "stop-hook-template-install-"));
             const libDir = join(installRoot, "lib");
             mkdirSync(libDir, { recursive: true });

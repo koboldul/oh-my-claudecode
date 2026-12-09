@@ -14,6 +14,7 @@ import { processHook, resetSkipHooksCache, requiredKeysForHook, } from '../bridg
 import { flushPendingWrites } from '../subagent-tracker/index.js';
 import { readDispatchTelemetryTail } from '../registry/cutover.js';
 import { getOmcRoot } from '../../lib/worktree-paths.js';
+import { parseTeamArgs } from '../../cli/commands/team.js';
 function writeCanonicalTeamState(tempDir, sessionId, teamName, phase) {
     const canonicalTeamDir = join(tempDir, '.omc', 'state', 'team', teamName);
     mkdirSync(canonicalTeamDir, { recursive: true });
@@ -827,6 +828,37 @@ $ ultrawork search the codebase`,
                 });
                 expect(stopResult.continue).toBe(true);
                 expect(stopResult.message).toBeUndefined();
+            }
+            finally {
+                rmSync(tempDir, { recursive: true, force: true });
+            }
+        });
+        it.each([
+            ['ask codex to review the auth flow', 'codex'],
+            ['use gemini to review the auth flow', 'gemini'],
+            ['delegate to cursor the auth flow review', 'cursor'],
+            ['ask agy to review the auth flow', 'antigravity'],
+        ])('hints an omc team command the team CLI accepts for "%s"', async (prompt, agentType) => {
+            const tempDir = mkdtempSync(join(tmpdir(), 'bridge-routing-team-hint-'));
+            try {
+                execFileSync('git', ['init'], { cwd: tempDir, stdio: 'pipe' });
+                process.env.OMC_STATE_DIR = join(tempDir, 'state');
+                const result = await processHook('keyword-detector', {
+                    sessionId: 'team-hint-session',
+                    prompt,
+                    directory: tempDir,
+                });
+                const invoke = result.message?.match(/^Invoke: .*?\bteam (.*)$/m)?.[1];
+                expect(invoke).toBeDefined();
+                const argv = invoke
+                    .replace(/\bN\b/, '2')
+                    .replace('<task from user message>', 'review the auth flow')
+                    .match(/"[^"]*"|\S+/g)
+                    .map((token) => token.replace(/^"|"$/g, ''));
+                expect(parseTeamArgs(argv)).toMatchObject({
+                    agentTypes: [agentType, agentType],
+                    task: 'review the auth flow',
+                });
             }
             finally {
                 rmSync(tempDir, { recursive: true, force: true });

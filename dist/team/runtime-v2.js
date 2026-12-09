@@ -30,10 +30,11 @@ import { ABSOLUTE_MAX_WORKERS, isValidTeamInstanceId, isValidTmuxServerIdentity,
 import { validateTeamName } from "./team-name.js";
 import { isCanonicalWorkerName, TASK_ID_SAFE_PATTERN } from "./contracts.js";
 import { buildValidatedWorkerLaunchDescriptor, clearResolvedPathCache, validateWorkerLaunchDescriptor, resolveValidatedBinaryPath, getWorkerEnv as getModelWorkerEnv, isPromptModeAgent, getPromptModeArgs, resolveDefaultWorkerModel, resolveExternalModelsDefaults, assertHeadlessSupported, } from "./model-contract.js";
-import { createTeamSession, spawnOwnedWorkerInPane, deliverStartupInbox, probeStartupPaneActivity, startupProviderExited, retryStartupInboxSubmit, proveWorkerPaneOwnership, adoptWorkerPaneOwnership, getOwnedWorkerLiveness, captureOwnedTeamPane, workerPaneBelongsToOwnedProviderTarget, observeTmuxServerIdentity, killOwnedWorkerPane, capturePaneProcessTree, terminatePaneProcessTree, verifyTeamTargetOwnership, observeTeamSessionTargetPresence, redactBoundedDiagnostic, killTeamSession, applyMainVerticalLayout, splitTeamWorkerPaneWithEvidence, TeamSessionCreationError, isHerdrSessionTarget, providerForTeamTarget, } from "./tmux-session.js";
+import { createTeamSession, spawnOwnedWorkerInPane, deliverStartupInbox, waitForStartupPaneReady, probeStartupPaneActivity, startupProviderExited, retryStartupInboxSubmit, proveWorkerPaneOwnership, adoptWorkerPaneOwnership, getOwnedWorkerLiveness, captureOwnedTeamPane, workerPaneBelongsToOwnedProviderTarget, observeTmuxServerIdentity, killOwnedWorkerPane, capturePaneProcessTree, terminatePaneProcessTree, verifyTeamTargetOwnership, observeTeamSessionTargetPresence, redactBoundedDiagnostic, killTeamSession, applyMainVerticalLayout, splitTeamWorkerPaneWithEvidence, TeamSessionCreationError, isHerdrSessionTarget, providerForTeamTarget, } from "./tmux-session.js";
 import { capturePaneProcessTreeOfWorkerPane, readFencedPaneTree, revivePaneTrees, serializePaneTree, uniquePaneTrees, } from "./pane-tree-read.js";
+import { resolveStartupReadyTimeoutMs } from "./ready-timeout.js";
 import { herdrWorkspaceIdFromSessionTarget, herdrCloseWorkspace, herdrWorkspaceExists } from "./herdr-session.js";
-import { classifyPane, observePane } from "./pane-readiness.js";
+import { classifyPane, observePane, startupActivitySignal, } from "./pane-readiness.js";
 import { composeInitialInbox, ensureWorkerStateDir, writeWorkerOverlay, generateTriggerMessage, generatePromptModeStartupPrompt, renderRecoveryContinuationInstruction, renderCursorWorkerGuidance, renderWorkerExitContract, } from "./worker-bootstrap.js";
 import { queueInboxInstruction } from "./mcp-comm.js";
 import { cleanupTeamWorktrees, inspectTeamWorktreeCleanupSafety, ensureWorkerWorktree, isWorktreeMetadataPublicationFailure, installWorktreeRootAgents, normalizeTeamWorktreeMode, } from "./git-worktree.js";
@@ -954,7 +955,7 @@ const WORKER_STARTUP_EVIDENCE_POLICIES = {
         finalRecheckBudgetMs: 1_000,
         resubmitAttempts: 0,
         resubmitBudgetMs: 0,
-        engagedPaneRecheckBudgetMs: 0,
+        engagedPaneRecheckBudgetMs: 30_000,
     },
     antigravity: {
         initialBudgetMs: 30_000,
@@ -1023,10 +1024,9 @@ async function waitForWorkerStatusTransition(teamName, workerName, cwd, baseline
  * actively working, so resubmitting would duplicate the inbox and stopping the
  * wait would tear down a healthy provider (issue #3849). In that case the loop
  * stops resubmitting and one bounded read-only engaged-pane recheck runs before
- * the caller's fail-closed teardown. Interactive providers may also supply a
- * read-only activity probe when resubmission is disabled. `paneBusy` records
- * that observation and is not startup success. Panes that are idle, wrong, or
- * dead never earn that recheck and keep the existing fast failure path.
+ * the caller's fail-closed teardown. `paneBusy` records that observation and is
+ * not startup success. Panes that are idle, wrong, or dead never earn that
+ * recheck and keep the existing fast failure path.
  */
 export async function settleStartupEvidence(policy, waitForCurrentEvidence, resubmit, probeActivity) {
     let settled = await waitForCurrentEvidence(policy.initialBudgetMs);
@@ -1388,7 +1388,7 @@ async function spawnV2Worker(opts) {
     };
     const evidencePolicy = getWorkerStartupEvidencePolicy(opts.agentType);
     const waitForCurrentEvidence = (budgetMs) => waitForWorkerStartupEvidence(opts.teamName, opts.workerName, opts.taskId, opts.cwd, startupBaseline, startupContext.attempt.attempt_id, budgetMs, () => startupProviderExited(startupContext));
-    const probeActivity = opts.agentType === "cursor" || opts.agentType === "codex"
+    const probeActivity = startupActivitySignal(opts.agentType)
         ? () => probeStartupPaneActivity(startupContext, {
             attemptAlreadyFenced: true,
         })
@@ -3671,7 +3671,7 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
                 const waitForCurrentEvidence = (budgetMs) => primaryTaskId && startupBaseline
                     ? waitForWorkerStartupEvidence(input.teamName, sagaInput.workerName, primaryTaskId, input.cwd, startupBaseline, startupAttemptId, budgetMs, () => startupProviderExited(startupContext))
                     : waitForWorkerStatusTransition(input.teamName, sagaInput.workerName, input.cwd, statusBaseline, startupAttemptId, budgetMs, () => startupProviderExited(startupContext));
-                const probeActivity = pending.agentType === "cursor" || pending.agentType === "codex"
+                const probeActivity = startupActivitySignal(pending.agentType)
                     ? () => probeStartupPaneActivity(startupContext, {
                         attemptAlreadyFenced: true,
                     })
@@ -3774,6 +3774,21 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
                         // identity has been verified live, so waiting for fabricated progress
                         // would turn a successful idle recovery into a deterministic timeout.
                     }
+                    else if (continuations.length === 0) {
+                        // An idle interactive recovery has no progress to prove either: its
+                        // only instruction tells the worker to wait, so requiring task/status
+                        // evidence timed out forever. The pane must still reach its idle
+                        // prompt (answering a trust dialog) or later notifications never land.
+                        const ready = await waitForStartupPaneReady(startupContext, {
+                            timeoutMs: resolveStartupReadyTimeoutMs(process.env),
+                            attemptAlreadyFenced: true,
+                        });
+                        if (!ready.ok)
+                            return {
+                                ok: false,
+                                error: `worker_startup_not_ready:${ready.reason}`,
+                            };
+                    }
                     else {
                         const recoveryTriggerMessage = buildStartupInboxTrigger(input.cwd, input.teamName, sagaInput.workerName, startupContext.attempt.attempt_id);
                         const outcome = await queueInboxInstruction({
@@ -3825,8 +3840,23 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
                 });
                 if (!effects.ok)
                     throw new Error("worker_activation_failed");
-                if (!effects.value.ok)
-                    throw new Error(effects.value.error);
+                if (!effects.value.ok) {
+                    const failure = effects.value.error;
+                    if (failure.startsWith("worker_startup_not_ready:")) {
+                        // This failure is final, so a later recover (new request) must
+                        // find the worker dead and relaunch it, not confirm the not-ready
+                        // pane as already running. The launch-attempt fence is released
+                        // here, which provider cleanup needs. Unverified cleanup is
+                        // recorded by cleanupRecoveryPaneAttempt and does not reopen the
+                        // retry loop.
+                        await withTeamInstanceLifecycleLock(instance.cwd, instance.team_name, async () => {
+                            await assertTeamInstanceUnderLock(instance);
+                            await cleanupRecoveryPaneAttempt(input, recoveryId, pending, failure);
+                        }).catch(() => undefined);
+                        pendingRecoveryPanes.delete(sagaInput.recoveryId);
+                    }
+                    throw new Error(failure);
+                }
                 pendingRecoveryPanes.delete(sagaInput.recoveryId);
             },
             killAttemptPane: async (paneAttemptId) => {
@@ -3859,6 +3889,11 @@ async function runRecoverDeadWorkerV2OwnerAttempt(input) {
                             : message.startsWith("team_instance_")
                                 ? "invalid_persisted_state"
                                 : "runtime_owner_unavailable";
+        if (ownerBound && message.startsWith("worker_startup_not_ready:")) {
+            // The replacement cannot take work; retrying the intent would only wait
+            // on the same pane again while active_recovery blocks shutdown.
+            return finalizeBoundRecoveryOwnerTerminal(input, recoveryId, recoveryError(input, recoveryId, "worker_startup_not_ready", message));
+        }
         const result = recoveryError(input, recoveryId, code, message);
         return ownerBound &&
             (code === "team_not_found" || code === "invalid_persisted_state")
@@ -4481,7 +4516,7 @@ export async function startTeamV2(config) {
                 if (!binary)
                     throw new Error(`No validated binary available for ${assignment.agentType}`);
                 const startupPrompt = taskIndex !== undefined && isPromptModeAgent(assignment.agentType)
-                    ? generatePromptModeStartupPrompt(sanitized, workerName, workerInstructionStateRoot(leaderCwd, sanitized), outputContract)
+                    ? generatePromptModeStartupPrompt(sanitized, workerName, teamStateRoot(leaderCwd, sanitized), outputContract)
                     : undefined;
                 const transportPrompt = startupPrompt &&
                     process.platform === "win32" &&
@@ -4958,74 +4993,6 @@ export async function startTeamV2(config) {
             startupFailures,
         };
     });
-}
-// ---------------------------------------------------------------------------
-// Circuit breaker — 3 consecutive failures -> write watchdog-failed.json
-// ---------------------------------------------------------------------------
-const CIRCUIT_BREAKER_THRESHOLD = 3;
-export async function writeWatchdogFailedMarker(teamName, cwd, reason) {
-    const { writeFile } = await import("fs/promises");
-    const marker = {
-        failedAt: Date.now(),
-        reason,
-        writtenBy: "runtime-v2",
-    };
-    const root = absPath(cwd, TeamPaths.root(sanitizeTeamName(teamName)));
-    const markerPath = join(root, "watchdog-failed.json");
-    await mkdir(root, { recursive: true });
-    await writeFile(markerPath, JSON.stringify(marker, null, 2), "utf-8");
-}
-/**
- * Circuit breaker context for tracking consecutive monitor failures.
- * The caller (runtime-cli v2 loop) should call recordSuccess on each
- * successful monitor cycle and recordFailure on each error. When the
- * threshold is reached, the breaker trips and writes watchdog-failed.json.
- */
-export class CircuitBreakerV2 {
-    teamName;
-    cwd;
-    threshold;
-    consecutiveFailures = 0;
-    tripped = false;
-    constructor(teamName, cwd, threshold = CIRCUIT_BREAKER_THRESHOLD) {
-        this.teamName = teamName;
-        this.cwd = cwd;
-        this.threshold = threshold;
-    }
-    recordSuccess() {
-        this.consecutiveFailures = 0;
-    }
-    async recordFailure(reason) {
-        this.consecutiveFailures++;
-        if (this.consecutiveFailures >= this.threshold && !this.tripped) {
-            this.tripped = true;
-            await writeWatchdogFailedMarker(this.teamName, this.cwd, reason);
-            return true; // breaker tripped
-        }
-        return false;
-    }
-    isTripped() {
-        return this.tripped;
-    }
-}
-// ---------------------------------------------------------------------------
-// Failure sidecars — requeue tasks from dead workers
-// ---------------------------------------------------------------------------
-/**
- * Compatibility wrapper that routes legacy dead-worker requeue requests through
- * the strict runtime-owner recovery transaction.
- */
-export async function requeueDeadWorkerTasks(teamName, deadWorkerNames, cwd) {
-    const sanitized = sanitizeTeamName(teamName);
-    const requeued = new Set();
-    for (const workerName of deadWorkerNames) {
-        const outcome = await recoverDeadWorkerV2(sanitized, cwd, { workerName });
-        if (outcome.outcome === "recovered") {
-            for (const taskId of outcome.requeuedTaskIds)
-                requeued.add(taskId);
-        }
-    }
-    return [...requeued];
 }
 // ---------------------------------------------------------------------------
 // AC-7: CLI worker verdict completion handler

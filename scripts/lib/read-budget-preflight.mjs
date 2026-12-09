@@ -260,15 +260,19 @@ function measure(absolutePath, maxLines, maxBytes) {
   return { over: false, lineCount, byteSize, trigger: 'lines' };
 }
 
+// The warned map is read from a file and keyed by paths: no prototype, and an entry is an own key only (a key such as
+// __proto__ or constructor is an entry of its own, and a write never changes the prototype of the map).
 function loadWarnings(stateDir) {
-  if (!stateDir) return {};
+  const warned = Object.create(null);
+  if (!stateDir) return warned;
   try {
     const p = join(stateDir, READ_BUDGET_STATE_FILENAME);
-    if (!existsSync(p)) return {};
+    if (!existsSync(p)) return warned;
     const parsed = JSON.parse(readFileSync(p, 'utf-8'));
-    return parsed && typeof parsed.warned === 'object' && parsed.warned ? parsed.warned : {};
+    if (parsed && typeof parsed.warned === 'object' && parsed.warned) Object.assign(warned, parsed.warned);
+    return warned;
   } catch {
-    return {};
+    return warned;
   }
 }
 
@@ -291,9 +295,11 @@ function alreadyWarned(stateDir, key) {
 
 export function pruneReadBudgetWarnings(warned, referenceSec) {
   const cutoff = referenceSec - READ_BUDGET_WARNING_RETENTION_SECONDS;
-  return Object.fromEntries(Object.entries(warned ?? {}).filter(
-    ([, ts]) => typeof ts === 'number' && Number.isFinite(ts) && ts > cutoff,
-  ));
+  const pruned = Object.create(null);
+  for (const [key, ts] of Object.entries(warned ?? {})) {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > cutoff) pruned[key] = ts;
+  }
+  return pruned;
 }
 
 function recordWarning(stateDir, key) {

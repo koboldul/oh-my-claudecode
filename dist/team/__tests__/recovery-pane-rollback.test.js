@@ -30,7 +30,6 @@ const paneMocks = vi.hoisted(() => {
         },
         capturePaneProcessTree: vi.fn(async (_identity, _paneId) => null),
         terminatePaneProcessTree: vi.fn(async (_tree) => undefined),
-        splitTeamWorkerPane: vi.fn(async () => '%2'),
         splitTeamWorkerPaneWithEvidence: vi.fn(async () => ({ commandSucceeded: true, provider: 'tmux',
             splitTarget: '%0', direction: 'right', rawOutput: '%2\n', stderr: '', paneId: '%2',
             ...(state.serverIdentity ? { tmuxServerIdentity: state.serverIdentity } : {}) })),

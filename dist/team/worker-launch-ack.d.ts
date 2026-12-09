@@ -223,7 +223,6 @@ export declare function buildWindowsSupervisorInvocation(spec: WorkerLaunchBoots
 export declare function isWindowsBatchProvider(command: string): boolean;
 /** The quoted line for a cmd-hosted provider; throws when cmd could not carry it intact. */
 export declare function buildWindowsBatchProviderLine(providerArgv: readonly string[]): string;
-export declare function quoteWindowsCreateProcessArgument(value: string): string;
 /**
  * On a win32 host SystemRoot is read from the host process and `env` is
  * ignored; other hosts (tests of the pure builder) take it from `env`.

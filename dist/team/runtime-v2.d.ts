@@ -212,10 +212,9 @@ export declare function waitForStartupEvidenceBudget(hasEvidence: () => Promise<
  * actively working, so resubmitting would duplicate the inbox and stopping the
  * wait would tear down a healthy provider (issue #3849). In that case the loop
  * stops resubmitting and one bounded read-only engaged-pane recheck runs before
- * the caller's fail-closed teardown. Interactive providers may also supply a
- * read-only activity probe when resubmission is disabled. `paneBusy` records
- * that observation and is not startup success. Panes that are idle, wrong, or
- * dead never earn that recheck and keep the existing fast failure path.
+ * the caller's fail-closed teardown. `paneBusy` records that observation and is
+ * not startup success. Panes that are idle, wrong, or dead never earn that
+ * recheck and keep the existing fast failure path.
  */
 export declare function settleStartupEvidence(policy: WorkerStartupEvidencePolicy, waitForCurrentEvidence: (budgetMs: number) => Promise<boolean>, resubmit?: () => Promise<StartupInboxResubmitOutcome>, probeActivity?: () => Promise<StartupPaneActivity>): Promise<{
     settled: boolean;
@@ -275,29 +274,6 @@ export declare function executeRecoverDeadWorkerV2Owner(input: RecoverDeadWorker
  * NO watchdog polling — the leader drives monitoring via monitorTeamV2().
  */
 export declare function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntimeV2>;
-export declare function writeWatchdogFailedMarker(teamName: string, cwd: string, reason: string): Promise<void>;
-/**
- * Circuit breaker context for tracking consecutive monitor failures.
- * The caller (runtime-cli v2 loop) should call recordSuccess on each
- * successful monitor cycle and recordFailure on each error. When the
- * threshold is reached, the breaker trips and writes watchdog-failed.json.
- */
-export declare class CircuitBreakerV2 {
-    private readonly teamName;
-    private readonly cwd;
-    private readonly threshold;
-    private consecutiveFailures;
-    private tripped;
-    constructor(teamName: string, cwd: string, threshold?: number);
-    recordSuccess(): void;
-    recordFailure(reason: string): Promise<boolean>;
-    isTripped(): boolean;
-}
-/**
- * Compatibility wrapper that routes legacy dead-worker requeue requests through
- * the strict runtime-owner recovery transaction.
- */
-export declare function requeueDeadWorkerTasks(teamName: string, deadWorkerNames: string[], cwd: string): Promise<string[]>;
 export type CliWorkerVerdictStatus = "completed" | "failed" | "file_missing" | "parse_failed" | "no_in_progress_task" | "already_terminal" | "skipped";
 export interface CliWorkerVerdictResult {
     workerName: string;

@@ -31,8 +31,13 @@ export interface HookOutput {
     hookSpecificOutput?: {
         hookEventName: string;
         decision?: {
-            behavior: 'allow' | 'deny' | 'ask';
-            reason?: string;
+            behavior: 'allow';
+            updatedInput?: unknown;
+            updatedPermissions?: unknown;
+        } | {
+            behavior: 'deny';
+            message?: string;
+            interrupt?: boolean;
         };
     };
 }

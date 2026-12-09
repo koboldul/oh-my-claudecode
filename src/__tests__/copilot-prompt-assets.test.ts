@@ -799,6 +799,35 @@ describe("Copilot prompt asset generation", () => {
     );
   });
 
+  it("preserves the canonical Jev doctor checks in the Copilot doctor", () => {
+    const source = readFileSync(join(ROOT, "skills", "omc-doctor", "SKILL.md"), "utf8");
+    const generated = readFileSync(
+      join(ROOT, "skills-copilot", "omc-doctor", "SKILL.md"),
+      "utf8",
+    );
+
+    expect(source).toContain("In Copilot, they come only from the process environment.");
+    expect(generated).toContain("`omc jev status --json`");
+    expect(generated).toContain("`omc doctor jev --json`");
+    expect(generated).toContain("Never print the key");
+    expect(generated).toContain("`OMC_HOST=copilot` in their process environment");
+    expect(generated).toContain("only from the process environment, not from Claude Code settings");
+    expect(generated.indexOf("`OMC_HOST=copilot`")).toBeLessThan(
+      generated.indexOf("`omc jev status --json`"),
+    );
+    expect(generated).toContain("Jev status when checked");
+  });
+
+  it("preserves Grok effort guidance and Copilot's per-role restriction", () => {
+    const prompt = readFileSync(
+      join(ROOT, "skills-copilot", "models", "SKILL.md"),
+      "utf8",
+    );
+
+    expect(prompt).toContain("Grok `none|minimal|low|medium|high|xhigh|max`");
+    expect(prompt).toContain("Gemini, Cursor, and Copilot accept no per-role effort field.");
+  });
+
   it("preserves Ultragoal concurrency and completion contracts for Copilot", () => {
     const prompt = readFileSync(
       join(ROOT, "skills-copilot", "ultragoal", "SKILL.md"),

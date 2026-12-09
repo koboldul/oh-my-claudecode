@@ -67,6 +67,7 @@ import {
   paneLooksReady,
   claudeDialogFocus,
   detectClaudeStartupDialog,
+  startupActivitySignal,
   type ClaudeStartupDialogKind,
   type PaneTrustPromptKind,
 } from "./pane-readiness.js";
@@ -3006,15 +3007,6 @@ export async function splitTeamWorkerPaneWithEvidence(
   }
 }
 
-export async function splitTeamWorkerPane(
-  splitTarget: string,
-  direction: "right" | "down",
-  cwd: string,
-): Promise<string | null> {
-  return (await splitTeamWorkerPaneWithEvidence(splitTarget, direction, cwd))
-    .paneId;
-}
-
 /**
  * Darwin strict identity comes only from the contained-fs native addon (no
  * sysctl/ps fallback), so a missing addon is the common cause of an unavailable
@@ -4387,14 +4379,6 @@ async function paneInputBlockReason(
   return undefined;
 }
 
-export async function killTeamPane(paneId: string): Promise<void> {
-  if (isCmuxSurfaceTarget(paneId)) {
-    await cmuxCloseSurface(paneId);
-    return;
-  }
-  throw new Error("tmux_server_identity_required");
-}
-
 /** Test seams for the pane process tree functions; production callers pass none. */
 export interface PaneProcessTreeDependencies {
   readProcessRecords?: () => Promise<Map<number, { ppid: number }>>;
@@ -5156,7 +5140,8 @@ export async function probeStartupPaneActivity(
 ): Promise<StartupPaneActivity> {
   if (!(await startupContextIsActive(context, options.attemptAlreadyFenced)))
     return "unknown";
-  if (await startupProviderExited(context)) return "dead";
+  const providerProcess = await observeWorkerLaunchProvider(context.attempt);
+  if (providerProcess === "dead") return "dead";
 
   const membership = await verifyTeamTargetOwnership({
     provider: context.ownership.provider,
@@ -5177,6 +5162,8 @@ export async function probeStartupPaneActivity(
     context.ownership.paneId,
     context.ownership.tmuxServerIdentity,
   );
+  if (copyMode === true && startupActivitySignal(context.provider) === "live_process")
+    return providerProcess === "alive" ? "busy" : "unknown";
   if (copyMode !== false) return "unknown";
 
   const observation = await capturePaneObservation(context.ownership.paneId, {
@@ -5188,6 +5175,8 @@ export async function probeStartupPaneActivity(
   if (!observation.ok) return "unknown";
   if (detectPaneTrustPromptKind(observation.captured, context.provider))
     return "idle";
+  if (startupActivitySignal(context.provider) === "live_process")
+    return providerProcess === "alive" ? "busy" : "unknown";
   return paneHasActiveTask(observation.captured, context.provider)
     ? "busy"
     : "idle";
@@ -5742,27 +5731,6 @@ export async function isWorkerAlive(paneId: string): Promise<boolean> {
   return (await getWorkerLiveness(paneId)) === "alive";
 }
 
-function isPaneId(value: string | undefined): value is string {
-  return (
-    typeof value === "string" &&
-    (/^%\d+$/.test(value.trim()) || isCmuxSurfaceTarget(value))
-  );
-}
-
-function dedupeWorkerPaneIds(
-  paneIds: Array<string | undefined>,
-  leaderPaneId?: string,
-): string[] {
-  const unique = new Set<string>();
-  for (const paneId of paneIds) {
-    if (!isPaneId(paneId)) continue;
-    const normalized = paneId.trim();
-    if (normalized === leaderPaneId) continue;
-    unique.add(normalized);
-  }
-  return [...unique];
-}
-
 interface TmuxSessionRecord {
   id: string;
   name: string;
@@ -5978,14 +5946,6 @@ export function normalizeDetachedSessionTarget(
   return sessionTarget && /^[^\s:]+$/.test(sessionTarget)
     ? sessionTarget
     : null;
-}
-
-export async function resolveSplitPaneWorkerPaneIds(
-  _sessionName: string,
-  recordedPaneIds?: string[],
-  leaderPaneId?: string,
-): Promise<string[]> {
-  return dedupeWorkerPaneIds(recordedPaneIds ?? [], leaderPaneId);
 }
 
 export type TeamSessionTargetPresence =

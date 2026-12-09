@@ -222,6 +222,7 @@ function writeSpawnSyncCapturePrelude(dir: string): string {
       "      shell: options.shell ?? false,",
       "      encoding: options.encoding ?? null,",
       "      stdio: options.stdio ?? null,",
+      "      windowsHide: options.windowsHide ?? false,",
       "      input: options.input ?? null,",
       '      env: {',
       "        CLAUDECODE: options.env?.CLAUDECODE ?? null,",
@@ -307,6 +308,7 @@ function writeSpawnSyncCapturePreludeNative(dir: string): string {
       "      shell: options.shell ?? false,",
       "      encoding: options.encoding ?? null,",
       "      stdio: options.stdio ?? null,",
+      "      windowsHide: options.windowsHide ?? false,",
       "      input: options.input ?? null,",
       "      timeout: options.timeout ?? null,",
       "      killSignal: options.killSignal ?? null,",
@@ -973,11 +975,12 @@ describe('run-provider-advisor script contract', () => {
       const calls = JSON.parse(readFileSync(capturePath, 'utf8')) as Array<{
         command: string;
         args: string[];
-        options: { shell: boolean; input: string | null; stdio: unknown };
+        options: { shell: boolean; windowsHide: boolean; input: string | null; stdio: unknown };
       }>;
       expect(calls).toHaveLength(2);
       expect(calls.every(call => call.command === 'copilot')).toBe(true);
       expect(calls.every(call => call.options.shell === false)).toBe(true);
+      expect(calls.every(call => call.options.windowsHide)).toBe(true);
       const launch = calls.find(call => !call.args.includes('--version'));
       expect(launch?.args).toEqual([
         '--model', 'gpt-6.1-terra',
@@ -1061,7 +1064,7 @@ describe('run-provider-advisor script contract', () => {
       const calls = JSON.parse(readFileSync(capturePath, 'utf8')) as Array<{
         command: string;
         args: string[];
-        options: { shell: boolean };
+        options: { shell: boolean; windowsHide: boolean };
       }>;
       expect(calls.map(call => call.command)).toEqual([
         'copilot',
@@ -1069,6 +1072,7 @@ describe('run-provider-advisor script contract', () => {
         'pwsh.exe',
         'pwsh.exe',
       ]);
+      expect(calls.every(call => call.options.windowsHide)).toBe(true);
       const launch = calls[3]!;
       expect(launch.options.shell).toBe(false);
       const fileIndex = launch.args.indexOf('-File');
@@ -1160,19 +1164,19 @@ describe('run-provider-advisor script contract', () => {
       const calls = JSON.parse(readFileSync(capturePath, 'utf8')) as Array<{
         command: string;
         args: string[];
-        options: { shell: boolean; encoding: string | null; stdio: string | null; input: string | null };
+        options: { shell: boolean; windowsHide: boolean; encoding: string | null; stdio: string | null; input: string | null };
       }>;
 
       expect(calls).toHaveLength(2);
       expect(calls[0]).toMatchObject({
         command: 'codex',
         args: ['--version'],
-        options: { shell: false, encoding: 'utf8', stdio: 'ignore', input: null },
+        options: { shell: false, encoding: 'utf8', stdio: 'ignore', input: null, windowsHide: true },
       });
       expect(calls[1]).toMatchObject({
         command: 'codex',
         args: ['exec', '--dangerously-bypass-approvals-and-sandbox', '-'],
-        options: { shell: false, encoding: 'utf8', stdio: null, input: 'windows cmd support 你好' },
+        options: { shell: false, encoding: 'utf8', stdio: null, input: 'windows cmd support 你好', windowsHide: true },
       });
     } finally {
       rmSync(wd, { recursive: true, force: true });

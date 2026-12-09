@@ -1202,17 +1202,6 @@ export async function releaseFailedStartupReservationUnderLock(
   if (await readReservation(binding)) fail('team_instance_reservation_release_failed', 'reservation_release_unverified');
 }
 
-export function releaseFailedStartupReservation(
-  input: BoundTeamInstance,
-  options: TeamInstanceOperationOptions = {},
-): Promise<void> {
-  return withTeamStatePathScope(input.cwd, () => {
-    const binding = bindingFromBoundInput(input);
-    return withTeamInstanceLifecycleLock(binding.cwd, binding.team_name,
-      () => releaseFailedStartupReservationUnderLock(binding, options), options.timeoutMs);
-  });
-}
-
 async function renameIntoDetachedRoot(
   binding: TeamInstanceBinding,
   options: TeamInstanceOperationOptions,

@@ -34,6 +34,7 @@ const SHARED_PATTERNS = {
     ],
     trustKinds: ['directory', 'codex_hooks'],
     verifiedVersion: null,
+    startupActivity: null,
 };
 export const PANE_PATTERNS = {
     claude: {
@@ -45,6 +46,7 @@ export const PANE_PATTERNS = {
         ...SHARED_PATTERNS,
         trustKinds: ['codex_directory', ...SHARED_PATTERNS.trustKinds],
         verifiedVersion: '0.167.0',
+        startupActivity: 'busy_line',
     },
     gemini: SHARED_PATTERNS,
     cursor: {
@@ -52,8 +54,10 @@ export const PANE_PATTERNS = {
         idlePromptLine: CURSOR_IDLE_PROMPT_LINE,
         busyLines: [/ctrl\+c\s+to\s+stop/i, ...SHARED_BUSY_LINES],
         trustKinds: ['cursor_workspace_trust', ...SHARED_PATTERNS.trustKinds],
+        startupActivity: 'busy_line',
     },
-    grok: SHARED_PATTERNS,
+    // `grok -p` 2.0.13 at xhigh drew a blank pane for its whole ~20s run.
+    grok: { ...SHARED_PATTERNS, startupActivity: 'live_process' },
     antigravity: SHARED_PATTERNS,
     copilot: SHARED_PATTERNS,
 };
@@ -346,6 +350,9 @@ export function paneHasTrustPrompt(captured, provider) {
 }
 export function paneHasStartupBanner(captured, provider) {
     return hasStartupBanner(paneLines(captured), patternsFor(provider));
+}
+export function startupActivitySignal(provider) {
+    return patternsFor(provider).startupActivity;
 }
 export function paneHasActiveTask(captured, provider) {
     return anyLineMatches(paneLines(captured).slice(-40), patternsFor(provider).busyLines);

@@ -197,6 +197,7 @@ When agents are running, the HUD shows detailed information on separate lines:
 | `agents:2` | Running subagent count |
 | `bg:3/5` | Background task slots |
 | `todos:2/5` | Todo completion |
+| `jev:1 active 0 shadow` | Jev judgment points that run, and an open breaker; nothing while Jev is off |
 
 ## Color Coding
 
@@ -238,6 +239,7 @@ You can manually edit the config file. Each option can be set individually - any
     "profile": true,
     "promptTime": true,
     "sessionHealth": true,
+    "sessionDisplay": "duration",
     "useBars": true,
     "showCallCounts": true,
     "callCountsFormat": "auto",
@@ -268,6 +270,12 @@ Controls the call-count badge icon style:
 - `"auto"` (default): emoji on macOS/Linux, ASCII on Windows/WSL
 - `"emoji"`: force `🔧 🤖 ⚡`
 - `"ascii"`: force `T: A: S:`
+
+### sessionDisplay
+
+What the `session:` field shows (requires `sessionHealth`):
+- `"duration"` (default): elapsed time, e.g. `session:12m`
+- `"id"`: first 8 characters of the current status-line `session_id`, e.g. `session:abcd1234`; omitted when Claude Code sends no ID
 
 ### safeMode
 

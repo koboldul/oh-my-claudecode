@@ -231,6 +231,9 @@ const CONTRACTS = {
             const args = ['--always-approve'];
             if (model)
                 args.push('--model', model);
+            if (reasoningEffort) {
+                args.push('--reasoning-effort', reasoningEffort);
+            }
             return [...args, ...extraFlags];
         },
         parseOutput(rawOutput) {

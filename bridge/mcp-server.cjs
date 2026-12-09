@@ -6,7 +6,7 @@ const importMetaUrl = require("url").pathToFileURL(__filename);
 try {
   var _cp = require('child_process');
   var _Module = require('module');
-  var _globalRoot = _cp.execSync('npm root -g', { encoding: 'utf8', timeout: 5000 }).trim();
+  var _globalRoot = _cp.execSync('npm root -g', { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
   if (_globalRoot) {
     var _sep = process.platform === 'win32' ? ';' : ':';
     process.env.NODE_PATH = _globalRoot + (process.env.NODE_PATH ? _sep + process.env.NODE_PATH : '');
@@ -422,11 +422,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants4);
+          this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -443,10 +443,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants4);
+        this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -507,8 +507,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants4) {
-        this.code = optimizeExpr(this.code, names, constants4);
+      optimizeNames(names, constants5) {
+        this.code = optimizeExpr(this.code, names, constants5);
         return this;
       }
       get names() {
@@ -537,12 +537,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants4))
+          if (n.optimizeNames(names, constants5))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -595,12 +595,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         var _a;
-        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants4);
-        if (!(super.optimizeNames(names, constants4) || this.else))
+        this.else = (_a = this.else) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants5);
+        if (!(super.optimizeNames(names, constants5) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants4);
+        this.condition = optimizeExpr(this.condition, names, constants5);
         return this;
       }
       get names() {
@@ -623,10 +623,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants4) {
-        if (!super.optimizeNames(names, constants4))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants4);
+        this.iteration = optimizeExpr(this.iteration, names, constants5);
         return this;
       }
       get names() {
@@ -662,10 +662,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants4) {
-        if (!super.optimizeNames(names, constants4))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants4);
+        this.iterable = optimizeExpr(this.iterable, names, constants5);
         return this;
       }
       get names() {
@@ -707,11 +707,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         var _a, _b;
-        super.optimizeNames(names, constants4);
-        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants4);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants4);
+        super.optimizeNames(names, constants5);
+        (_a = this.catch) === null || _a === void 0 ? void 0 : _a.optimizeNames(names, constants5);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants5);
         return this;
       }
       get names() {
@@ -1012,7 +1012,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants4) {
+    function optimizeExpr(expr, names, constants5) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1027,14 +1027,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants4[n.str];
+        const c = constants5[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants4[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants5[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -20775,7 +20775,8 @@ Install with: ${this.serverConfig.installHint}`
       this.process = (0, import_child_process6.spawn)(command, args, {
         cwd: this.workspaceRoot,
         stdio: ["pipe", "pipe", "pipe"],
-        shell: !this.devContainerContext && process.platform === "win32"
+        shell: !this.devContainerContext && process.platform === "win32",
+        windowsHide: true
       });
       const child = this.process;
       child.stdout?.on("data", (data) => {
@@ -22924,6 +22925,48 @@ var import_os4 = require("os");
 var import_path14 = require("path");
 var import_url5 = require("url");
 
+// scripts/lib/regular-file.mjs
+var import_node_fs = require("node:fs");
+function readFlags() {
+  return import_node_fs.constants.O_RDONLY | (import_node_fs.constants.O_NONBLOCK ?? 0) | (import_node_fs.constants.O_NOCTTY ?? 0);
+}
+function notRegular(path13) {
+  const error2 = new Error(`${path13} is not a regular file`);
+  error2.code = "ENOTREG";
+  return error2;
+}
+function openRegularFile(path13) {
+  let fd;
+  try {
+    fd = (0, import_node_fs.openSync)(path13, readFlags());
+  } catch (error2) {
+    if (error2?.code !== "ENOENT" && namesOtherThanRegularFile(path13)) throw notRegular(path13);
+    throw error2;
+  }
+  try {
+    if (!(0, import_node_fs.fstatSync)(fd).isFile()) throw notRegular(path13);
+    return fd;
+  } catch (error2) {
+    (0, import_node_fs.closeSync)(fd);
+    throw error2;
+  }
+}
+function namesOtherThanRegularFile(path13) {
+  try {
+    return !(0, import_node_fs.statSync)(path13).isFile();
+  } catch {
+    return false;
+  }
+}
+function readRegularFile(path13) {
+  const fd = openRegularFile(path13);
+  try {
+    return (0, import_node_fs.readFileSync)(fd, "utf8");
+  } finally {
+    (0, import_node_fs.closeSync)(fd);
+  }
+}
+
 // src/utils/encode-project-path.ts
 function encodeProjectPath(projectPath) {
   return projectPath.replace(/[^a-zA-Z0-9]/g, "-");
@@ -22979,8 +23022,8 @@ function gitProbeEnvironmentSignature() {
 var processCwdValidationCache = null;
 var pinnedPluginProjectRoot = null;
 var workspaceCacheMap = /* @__PURE__ */ new Map();
-function findWorkspaceRoot(startDir) {
-  if (process.env.OMC_DISABLE_MULTIREPO === "1") return null;
+function findWorkspaceRoot(startDir, env = process.env) {
+  if (env.OMC_DISABLE_MULTIREPO === "1") return null;
   const effectiveStart = startDir || process.cwd();
   let current;
   try {
@@ -23022,7 +23065,7 @@ function findWorkspaceRoot(startDir) {
 }
 function readWorkspaceMarkerConfig(workspaceRoot) {
   try {
-    const raw = (0, import_fs13.readFileSync)((0, import_path14.join)(workspaceRoot, WORKSPACE_MARKER), "utf-8").trim();
+    const raw = readRegularFile((0, import_path14.join)(workspaceRoot, WORKSPACE_MARKER)).trim();
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -23206,10 +23249,10 @@ function resolveNonGitFallbackRoot() {
   }
   return home;
 }
-function resolveNonGitStateAnchor(startDir) {
+function resolveNonGitStateAnchor(startDir, env = process.env) {
   try {
     const current = (0, import_path14.resolve)(startDir || process.cwd());
-    const workspaceRoot = findWorkspaceRoot(current);
+    const workspaceRoot = findWorkspaceRoot(current, env);
     if (workspaceRoot && !isSensitiveStateLocation(workspaceRoot)) return workspaceRoot;
     if (isSensitiveStateLocation(current)) return resolveNonGitFallbackRoot();
     return resolveNonGitFallbackRoot();
@@ -23217,9 +23260,9 @@ function resolveNonGitStateAnchor(startDir) {
     return resolveNonGitFallbackRoot();
   }
 }
-function resolveStateAnchorRoot(worktreeRoot) {
+function resolveStateAnchorRoot(worktreeRoot, env = process.env) {
   if (worktreeRoot) return resolveSuperprojectRoot(worktreeRoot) || worktreeRoot;
-  return getWorktreeRoot() || resolveNonGitStateAnchor();
+  return getWorktreeRoot() || resolveNonGitStateAnchor(void 0, env);
 }
 var worktreePathRenderScope = new import_node_async_hooks.AsyncLocalStorage();
 var projectIdentifierOperationScope = new import_node_async_hooks.AsyncLocalStorage();
@@ -23472,7 +23515,7 @@ function readGitMarker(path13) {
   let descriptor;
   try {
     if (!(0, import_fs13.lstatSync)(path13).isFile()) return null;
-    descriptor = (0, import_fs13.openSync)(path13, "r");
+    descriptor = openRegularFile(path13);
     const buffer = Buffer.alloc(MAX_GIT_MARKER_BYTES);
     const bytesRead = (0, import_fs13.readSync)(descriptor, buffer, 0, buffer.length, 0);
     return buffer.toString("utf8", 0, bytesRead);
@@ -23697,7 +23740,7 @@ function discoverCentralizedDirFromSettings() {
   }
   for (const p of candidates) {
     try {
-      const raw = (0, import_fs13.readFileSync)(p, "utf-8");
+      const raw = readRegularFile(p);
       const parsed = JSON.parse(raw);
       const env = parsed?.env;
       const val = env?.OMC_STATE_DIR;
@@ -23707,7 +23750,7 @@ function discoverCentralizedDirFromSettings() {
   }
   return null;
 }
-function getProjectIdentifier(worktreeRoot) {
+function getProjectIdentifier(worktreeRoot, env = process.env) {
   const root = worktreeRoot || getStateGitTopLevel() || process.cwd();
   const operationScope = projectIdentifierOperationScope.getStore();
   const operationScopeKey = operationScope ? canonicalizeExistingPath(root) ?? (0, import_path14.resolve)(root) : null;
@@ -23721,7 +23764,7 @@ function getProjectIdentifier(worktreeRoot) {
     const cached2 = scope.projectIdentifiers.get(scopeKey);
     if (cached2 !== void 0) return cached2;
   }
-  const workspaceRoot = findWorkspaceRoot(root);
+  const workspaceRoot = findWorkspaceRoot(root, env);
   if (workspaceRoot) {
     const cfg = readWorkspaceMarkerConfig(workspaceRoot);
     if (cfg.id && typeof cfg.id === "string" && cfg.id.trim()) {
@@ -23777,25 +23820,25 @@ function getProjectIdentifier(worktreeRoot) {
   if (scope && scopeKey) scope.projectIdentifiers.set(scopeKey, identifier);
   return identifier;
 }
-function getOmcRoot(worktreeRoot) {
-  const customDir = process.env.OMC_STATE_DIR;
+function getOmcRoot(worktreeRoot, env = process.env, warn = console.warn) {
+  const customDir = env.OMC_STATE_DIR;
   if (customDir) {
     const root2 = worktreeRoot || getStateGitTopLevel() || process.cwd();
-    const workspaceRoot = findWorkspaceRoot(root2);
+    const workspaceRoot = findWorkspaceRoot(root2, env);
     const gitTopLevel = getStateGitTopLevel(root2);
-    const projectId = !gitTopLevel && !workspaceRoot ? "non-git" : getProjectIdentifier(root2);
+    const projectId = !gitTopLevel && !workspaceRoot ? "non-git" : getProjectIdentifier(root2, env);
     const centralizedPath = (0, import_path14.join)(customDir, projectId);
     const legacyPath = (0, import_path14.join)(root2, OmcPaths.ROOT);
     const warningKey = `${legacyPath}:${centralizedPath}`;
     if (!dualDirWarnings.has(warningKey) && (0, import_fs13.existsSync)(legacyPath) && (0, import_fs13.existsSync)(centralizedPath)) {
       dualDirWarnings.add(warningKey);
-      console.warn(
+      warn(
         `[omc] Both legacy state dir (${legacyPath}) and centralized state dir (${centralizedPath}) exist. Using centralized dir. Consider migrating data from the legacy dir and removing it.`
       );
     }
     return centralizedPath;
   }
-  const workspaceAnchor = findWorkspaceRoot(worktreeRoot);
+  const workspaceAnchor = findWorkspaceRoot(worktreeRoot, env);
   if (workspaceAnchor && !isSensitiveStateLocation(workspaceAnchor)) {
     try {
       const legacyPathW = (0, import_path14.join)(workspaceAnchor, OmcPaths.ROOT);
@@ -23813,7 +23856,7 @@ function getOmcRoot(worktreeRoot) {
         const warningKeyW = `${legacyPathW}:${centralizedPathW}`;
         if (!dualDirWarnings.has(warningKeyW) && (0, import_fs13.existsSync)(legacyPathW) && (0, import_fs13.existsSync)(centralizedPathW)) {
           dualDirWarnings.add(warningKeyW);
-          console.warn(
+          warn(
             `[omc] Both legacy state dir (${legacyPathW}) and centralized state dir (${centralizedPathW}) exist. Using legacy dir (OMC_STATE_DIR not set in this process). Set OMC_STATE_DIR via settings.json env to use centralized dir consistently.`
           );
         }
@@ -23822,20 +23865,20 @@ function getOmcRoot(worktreeRoot) {
     }
     return (0, import_path14.join)(workspaceAnchor, OmcPaths.ROOT);
   }
-  const root = resolveStateAnchorRoot(worktreeRoot);
+  const root = resolveStateAnchorRoot(worktreeRoot, env);
   if (!getStateGitTopLevel(root)) {
-    return (0, import_path14.join)(resolveNonGitStateAnchor(root), OmcPaths.ROOT);
+    return (0, import_path14.join)(resolveNonGitStateAnchor(root, env), OmcPaths.ROOT);
   }
   try {
     const legacyPath = (0, import_path14.join)(root, OmcPaths.ROOT);
     const discoveredCentral = discoverCentralizedDirFromSettings();
     if (discoveredCentral) {
-      const projectId = getProjectIdentifier(root);
+      const projectId = getProjectIdentifier(root, env);
       const centralizedPath = (0, import_path14.join)(discoveredCentral, projectId);
       const warningKey = `${legacyPath}:${centralizedPath}`;
       if (!dualDirWarnings.has(warningKey) && (0, import_fs13.existsSync)(legacyPath) && (0, import_fs13.existsSync)(centralizedPath)) {
         dualDirWarnings.add(warningKey);
-        console.warn(
+        warn(
           `[omc] Both legacy state dir (${legacyPath}) and centralized state dir (${centralizedPath}) exist. Using legacy dir (OMC_STATE_DIR not set in this process). Set OMC_STATE_DIR via settings.json env to use centralized dir consistently.`
         );
       }
@@ -27482,6 +27525,56 @@ function findSessionOwnedStateCandidates(mode, sessionId, directory) {
   }
   return [...matches.values()];
 }
+function findSessionOwnedStateCandidatesForSessions(mode, sessionIds, directory) {
+  const baseDir = resolveStateRoot(directory);
+  const discoveries = /* @__PURE__ */ new Map();
+  const discover = (path13) => {
+    if (!discoveries.has(path13)) discoveries.set(path13, discoverStateFile(path13));
+    return discoveries.get(path13) ?? null;
+  };
+  const indexByOwnerSessionId = /* @__PURE__ */ new Map();
+  const allListedSessionIds = listSessionIds(baseDir);
+  for (const listedSid of allListedSessionIds) {
+    let sessionPath;
+    try {
+      sessionPath = resolveSessionStatePaths(mode, listedSid, baseDir).sessionScoped;
+    } catch {
+      continue;
+    }
+    const candidate = discover(sessionPath);
+    if (candidate?.ownerSessionId) {
+      if (!indexByOwnerSessionId.has(candidate.ownerSessionId)) {
+        indexByOwnerSessionId.set(candidate.ownerSessionId, []);
+      }
+      indexByOwnerSessionId.get(candidate.ownerSessionId).push(candidate);
+    }
+  }
+  const results = [];
+  const seenPaths = /* @__PURE__ */ new Set();
+  for (const sessionId of sessionIds) {
+    let expectedPath;
+    try {
+      expectedPath = resolveSessionStatePaths(mode, sessionId, baseDir).sessionScoped;
+    } catch {
+      continue;
+    }
+    const matches = /* @__PURE__ */ new Map();
+    const expected = discover(expectedPath);
+    if (expected && canClearStateForSession(expected.state, sessionId)) {
+      matches.set(expectedPath, expected);
+    }
+    for (const candidate of indexByOwnerSessionId.get(sessionId) ?? []) {
+      matches.set(candidate.path, candidate);
+    }
+    for (const [path13, discovery] of matches) {
+      if (!seenPaths.has(path13)) {
+        results.push(discovery);
+        seenPaths.add(path13);
+      }
+    }
+  }
+  return results;
+}
 function findCompletedSessionStateCandidates(mode, directory, requesterSessionId) {
   const matches = [];
   const baseDir = resolveStateRoot(directory);
@@ -28289,7 +28382,7 @@ function validateNamedWorkflowStateStructure(state, sessionId) {
 }
 
 // src/team/process-identity-lock.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_node_path2 = require("node:path");
 var import_node_crypto = require("node:crypto");
 
@@ -28300,7 +28393,7 @@ var import_path30 = require("path");
 var import_node_child_process = require("node:child_process");
 
 // src/graph/runtime/native-contained-fs.ts
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_module = require("node:module");
 var import_node_path = require("node:path");
 var import_node_url2 = require("node:url");
@@ -28310,8 +28403,8 @@ function getNativeContainedFs() {
   let directory = (0, import_node_path.dirname)((0, import_node_url2.fileURLToPath)(importMetaUrl));
   for (; ; ) {
     const manifest = (0, import_node_path.join)(directory, "package.json");
-    if ((0, import_node_fs.existsSync)(manifest)) {
-      const metadata = JSON.parse((0, import_node_fs.readFileSync)(manifest, "utf8"));
+    if ((0, import_node_fs2.existsSync)(manifest)) {
+      const metadata = JSON.parse((0, import_node_fs2.readFileSync)(manifest, "utf8"));
       if (metadata.name === "oh-my-claude-sisyphus") {
         const binary = (0, import_node_path.join)(directory, "native", `contained-fs-${process.platform}-${process.arch}.node`);
         try {
@@ -28453,7 +28546,7 @@ function isProcessIdentityDead(record2) {
 // src/team/process-identity-lock.ts
 function readLock(path13) {
   try {
-    const record2 = JSON.parse((0, import_node_fs2.readFileSync)(path13, "utf8"));
+    const record2 = JSON.parse((0, import_node_fs3.readFileSync)(path13, "utf8"));
     return record2.schema_version === 1 && Number.isSafeInteger(record2.pid) && record2.pid > 0 && isValidProcessStartIdentity(record2.process_started_at) && typeof record2.nonce === "string" && record2.nonce.length > 0 ? record2 : null;
   } catch {
     return null;
@@ -28461,7 +28554,7 @@ function readLock(path13) {
 }
 async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
   const reclaimPath = `${lockPath}.reclaim`;
-  (0, import_node_fs2.mkdirSync)((0, import_node_path2.dirname)(lockPath), { recursive: true, mode: 448 });
+  (0, import_node_fs3.mkdirSync)((0, import_node_path2.dirname)(lockPath), { recursive: true, mode: 448 });
   const processStartedAt = currentProcessStartIdentity();
   if (!processStartedAt) throw new Error("process_start_identity_unavailable");
   const owner = {
@@ -28472,7 +28565,7 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
     created_at: (/* @__PURE__ */ new Date()).toISOString()
   };
   const tempPath = `${lockPath}.${owner.nonce}.tmp`;
-  (0, import_node_fs2.writeFileSync)(tempPath, JSON.stringify(owner), { encoding: "utf8", mode: 384, flush: true });
+  (0, import_node_fs3.writeFileSync)(tempPath, JSON.stringify(owner), { encoding: "utf8", mode: 384, flush: true });
   const deadline = Date.now() + timeoutMs;
   let acquired = false;
   try {
@@ -28481,7 +28574,7 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
       if (reclaimer) {
         if (isProcessIdentityDead(reclaimer)) {
           try {
-            (0, import_node_fs2.unlinkSync)(reclaimPath);
+            (0, import_node_fs3.unlinkSync)(reclaimPath);
           } catch {
           }
           continue;
@@ -28491,17 +28584,17 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
         continue;
       }
       try {
-        (0, import_node_fs2.linkSync)(tempPath, lockPath);
+        (0, import_node_fs3.linkSync)(tempPath, lockPath);
         acquired = true;
       } catch (error2) {
         if (error2.code !== "EEXIST") throw error2;
         const existing = readLock(lockPath);
         if (existing && isProcessIdentityDead(existing)) {
           try {
-            (0, import_node_fs2.linkSync)(tempPath, reclaimPath);
+            (0, import_node_fs3.linkSync)(tempPath, reclaimPath);
             const current = readLock(lockPath);
-            if (current?.nonce === existing.nonce && isProcessIdentityDead(current)) (0, import_node_fs2.unlinkSync)(lockPath);
-            if (readLock(reclaimPath)?.nonce === owner.nonce) (0, import_node_fs2.unlinkSync)(reclaimPath);
+            if (current?.nonce === existing.nonce && isProcessIdentityDead(current)) (0, import_node_fs3.unlinkSync)(lockPath);
+            if (readLock(reclaimPath)?.nonce === owner.nonce) (0, import_node_fs3.unlinkSync)(reclaimPath);
             continue;
           } catch (reclaimError) {
             if (reclaimError.code !== "EEXIST" && reclaimError.code !== "ENOENT") throw reclaimError;
@@ -28514,18 +28607,18 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
     return await fn();
   } finally {
     try {
-      (0, import_node_fs2.unlinkSync)(tempPath);
+      (0, import_node_fs3.unlinkSync)(tempPath);
     } catch {
     }
     if (acquired && readLock(lockPath)?.nonce === owner.nonce) {
       try {
-        (0, import_node_fs2.unlinkSync)(lockPath);
+        (0, import_node_fs3.unlinkSync)(lockPath);
       } catch {
       }
     }
     if (readLock(reclaimPath)?.nonce === owner.nonce) {
       try {
-        (0, import_node_fs2.unlinkSync)(reclaimPath);
+        (0, import_node_fs3.unlinkSync)(reclaimPath);
       } catch {
       }
     }
@@ -28533,7 +28626,7 @@ async function withProcessIdentityFileLock(lockPath, fn, timeoutMs = 1e4) {
 }
 function withProcessIdentityFileLockSync(lockPath, fn) {
   const reclaimPath = `${lockPath}.reclaim`;
-  (0, import_node_fs2.mkdirSync)((0, import_node_path2.dirname)(lockPath), { recursive: true, mode: 448 });
+  (0, import_node_fs3.mkdirSync)((0, import_node_path2.dirname)(lockPath), { recursive: true, mode: 448 });
   const processStartedAt = currentProcessStartIdentity();
   if (!processStartedAt) throw new Error("process_start_identity_unavailable");
   const owner = {
@@ -28544,22 +28637,22 @@ function withProcessIdentityFileLockSync(lockPath, fn) {
     created_at: (/* @__PURE__ */ new Date()).toISOString()
   };
   const tempPath = `${lockPath}.${owner.nonce}.tmp`;
-  (0, import_node_fs2.writeFileSync)(tempPath, JSON.stringify(owner), { encoding: "utf8", mode: 384, flush: true });
+  (0, import_node_fs3.writeFileSync)(tempPath, JSON.stringify(owner), { encoding: "utf8", mode: 384, flush: true });
   let acquired = false;
   try {
     for (let attempt = 0; attempt < 3 && !acquired; attempt++) {
       try {
-        (0, import_node_fs2.linkSync)(tempPath, lockPath);
+        (0, import_node_fs3.linkSync)(tempPath, lockPath);
         acquired = true;
       } catch (error2) {
         if (error2.code !== "EEXIST") throw error2;
         const existing = readLock(lockPath);
         if (!existing || !isProcessIdentityDead(existing)) throw new Error("process_identity_lock_busy");
         try {
-          (0, import_node_fs2.linkSync)(tempPath, reclaimPath);
+          (0, import_node_fs3.linkSync)(tempPath, reclaimPath);
           const current = readLock(lockPath);
-          if (current?.nonce === existing.nonce && isProcessIdentityDead(current)) (0, import_node_fs2.unlinkSync)(lockPath);
-          if (readLock(reclaimPath)?.nonce === owner.nonce) (0, import_node_fs2.unlinkSync)(reclaimPath);
+          if (current?.nonce === existing.nonce && isProcessIdentityDead(current)) (0, import_node_fs3.unlinkSync)(lockPath);
+          if (readLock(reclaimPath)?.nonce === owner.nonce) (0, import_node_fs3.unlinkSync)(reclaimPath);
         } catch (reclaimError) {
           if (reclaimError.code !== "EEXIST" && reclaimError.code !== "ENOENT") throw reclaimError;
         }
@@ -28569,18 +28662,18 @@ function withProcessIdentityFileLockSync(lockPath, fn) {
     return fn();
   } finally {
     try {
-      (0, import_node_fs2.unlinkSync)(tempPath);
+      (0, import_node_fs3.unlinkSync)(tempPath);
     } catch {
     }
     if (acquired && readLock(lockPath)?.nonce === owner.nonce) {
       try {
-        (0, import_node_fs2.unlinkSync)(lockPath);
+        (0, import_node_fs3.unlinkSync)(lockPath);
       } catch {
       }
     }
     if (readLock(reclaimPath)?.nonce === owner.nonce) {
       try {
-        (0, import_node_fs2.unlinkSync)(reclaimPath);
+        (0, import_node_fs3.unlinkSync)(reclaimPath);
       } catch {
       }
     }
@@ -31007,7 +31100,10 @@ var stateReadTool = {
     workingDirectory: external_exports.string().optional().describe("Working directory (defaults to cwd)"),
     session_id: external_exports.string().optional().describe("Session ID for session-scoped state isolation. When provided, the tool operates only within that session. When omitted, the tool aggregates legacy state plus all session-scoped state (may include other sessions).")
   },
-  handler: async (args) => {
+  // The aggregate branch resolves a state path per session twice (existence check, then the read).
+  // getGitTopLevel caches only hits, so a non-git cwd re-runs `git rev-parse` per resolution.
+  // The scope memoizes git probes and project ids for this call only.
+  handler: (args) => withWorktreePathRenderScope(async () => {
     const { mode, workingDirectory, session_id } = args;
     try {
       const root = resolveStateWorkingDirectory(workingDirectory);
@@ -31224,7 +31320,7 @@ Path: ${sessionStatePath}
         isError: true
       };
     }
-  }
+  })
 };
 var stateWriteTool = {
   name: "state_write",
@@ -31532,7 +31628,10 @@ var stateClearTool = {
     workingDirectory: external_exports.string().optional().describe("Working directory (defaults to cwd)"),
     session_id: external_exports.string().optional().describe("Session ID for session-scoped state isolation. When provided, the tool operates only within that session. When omitted, the tool aggregates legacy state plus all session-scoped state (may include other sessions).")
   },
-  handler: async (args) => {
+  // Both clear branches resolve a state path per session (the broad branch per session x session).
+  // getGitTopLevel caches only hits, so a non-git cwd re-runs `git rev-parse` per resolution.
+  // The scope memoizes git probes and project ids for this call only.
+  handler: (args) => withWorktreePathRenderScope(async () => {
     const { mode, workingDirectory, session_id } = args;
     try {
       const root = resolveStateWorkingDirectory(workingDirectory);
@@ -31729,7 +31828,7 @@ var stateClearTool = {
       ]) : [];
       const broadLegacyCandidates = discoverStatePaths(getLegacyStateFileCandidates(mode, root), mode).filter((candidate) => isStateCandidateForProject(mode, candidate.path, candidate.state, root));
       const broadSessionCandidates = [...new Map([
-        ...listSessionIds(root).flatMap((sid) => findSessionOwnedStateCandidates(mode, sid, root)),
+        ...findSessionOwnedStateCandidatesForSessions(mode, listSessionIds(root), root),
         ...discoverAllRootSessionStateCandidates(mode, root)
       ].map((candidate) => [candidate.path, candidate])).values()].filter((candidate) => isStateCandidateForMode(mode, candidate) && isStateCandidateForProject(mode, candidate.path, candidate.state, root));
       const broadConvergedCandidates = discoverStatePaths(getConvergedStateCandidates(mode, root), mode).filter((candidate) => isStateCandidateForProject(mode, candidate.path, candidate.state, root));
@@ -31921,7 +32020,7 @@ var stateClearTool = {
         isError: true
       };
     }
-  }
+  })
 };
 var stateListActiveTool = {
   name: "state_list_active",
@@ -34816,7 +34915,7 @@ var sharedMemoryTools = [
 ];
 
 // src/tools/deepinit-manifest.ts
-var import_node_fs3 = require("node:fs");
+var import_node_fs4 = require("node:fs");
 var import_node_path3 = require("node:path");
 
 // src/constants/names.ts
@@ -34874,7 +34973,7 @@ function scanDirectories(projectRoot) {
   const visitedInodes = /* @__PURE__ */ new Set();
   let realProjectRoot;
   try {
-    realProjectRoot = (0, import_node_fs3.realpathSync)(projectRoot);
+    realProjectRoot = (0, import_node_fs4.realpathSync)(projectRoot);
   } catch {
     realProjectRoot = projectRoot;
   }
@@ -34882,7 +34981,7 @@ function scanDirectories(projectRoot) {
   function walk(absDir, depth) {
     if (depth > MAX_DEPTH || dirCount > MAX_DIRECTORIES) return;
     try {
-      const realDir = (0, import_node_fs3.realpathSync)(absDir);
+      const realDir = (0, import_node_fs4.realpathSync)(absDir);
       if (realDir !== realProjectRoot && !realDir.startsWith(realProjectRoot + import_node_path3.sep)) {
         return;
       }
@@ -34890,7 +34989,7 @@ function scanDirectories(projectRoot) {
       return;
     }
     try {
-      const stat = (0, import_node_fs3.statSync)(absDir, { bigint: true });
+      const stat = (0, import_node_fs4.statSync)(absDir, { bigint: true });
       const identity = `${stat.dev}:${stat.ino}`;
       if (visitedInodes.has(identity)) return;
       visitedInodes.add(identity);
@@ -34900,7 +34999,7 @@ function scanDirectories(projectRoot) {
     dirCount++;
     let entries;
     try {
-      entries = (0, import_node_fs3.readdirSync)(absDir, { withFileTypes: true });
+      entries = (0, import_node_fs4.readdirSync)(absDir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -34926,9 +35025,9 @@ function scanDirectories(projectRoot) {
   return result;
 }
 function loadManifest(manifestPath) {
-  if (!(0, import_node_fs3.existsSync)(manifestPath)) return null;
+  if (!(0, import_node_fs4.existsSync)(manifestPath)) return null;
   try {
-    const raw = (0, import_node_fs3.readFileSync)(manifestPath, "utf-8");
+    const raw = (0, import_node_fs4.readFileSync)(manifestPath, "utf-8");
     const parsed = JSON.parse(raw);
     if (parsed.version !== MANIFEST_VERSION) return null;
     if (typeof parsed.directories !== "object" || parsed.directories === null) return null;
@@ -35021,7 +35120,7 @@ function handleDiff(root, mode) {
   }
   const output = {
     mode,
-    manifestExists: (0, import_node_fs3.existsSync)(manifestPath),
+    manifestExists: (0, import_node_fs4.existsSync)(manifestPath),
     ...diff
   };
   return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }] };
@@ -35062,7 +35161,7 @@ Generated at: ${manifest.generatedAt}`
 }
 function handleCheck(root) {
   const manifestPath = resolveManifestPath(root);
-  const exists = (0, import_node_fs3.existsSync)(manifestPath);
+  const exists = (0, import_node_fs4.existsSync)(manifestPath);
   if (!exists) {
     return {
       content: [{

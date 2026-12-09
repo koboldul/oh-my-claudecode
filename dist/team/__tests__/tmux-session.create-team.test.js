@@ -229,7 +229,7 @@ vi.mock('child_process', async (importOriginal) => {
         execSync: execSyncMock,
     };
 });
-import { createTeamSession, detectTeamMultiplexerContext, splitTeamWorkerPane, splitTeamWorkerPaneWithEvidence, strictIdentityUnavailableError, TeamSessionCreationError, } from '../tmux-session.js';
+import { createTeamSession, detectTeamMultiplexerContext, splitTeamWorkerPaneWithEvidence, strictIdentityUnavailableError, TeamSessionCreationError, } from '../tmux-session.js';
 function destructiveProviderCalls() {
     return mockedCalls.execFileArgs.filter((args) => /\b(?:kill-server|kill-session|kill-window|kill-pane|close-surface)\b/.test(args.join(' ')));
 }
@@ -688,7 +688,7 @@ describe('createTeamSession context resolution', () => {
         expect(mockedCalls.execFileArgs.some((args) => /\b(?:start-server|new-session|new-window|split-window)\b/.test(args.join(' ')))).toBe(false);
     });
 });
-describe('splitTeamWorkerPane multiplexer routing (#3267)', () => {
+describe('splitTeamWorkerPaneWithEvidence multiplexer routing (#3267)', () => {
     beforeEach(() => {
         mockedCalls.execFileArgs = [];
         mockedCalls.splitCount = 0;
@@ -713,7 +713,7 @@ describe('splitTeamWorkerPane multiplexer routing (#3267)', () => {
         vi.stubEnv('TMUX_PANE', '');
         vi.stubEnv('CMUX_SURFACE_ID', 'cmux-leader');
         vi.stubEnv('CMUX_WORKSPACE_ID', 'workspace-1');
-        const paneId = await splitTeamWorkerPane('cmux-leader', 'right', '/tmp');
+        const paneId = (await splitTeamWorkerPaneWithEvidence('cmux-leader', 'right', '/tmp')).paneId;
         // A cmux surface id (UUID/token) — NOT a tmux "%N" pane id — so that
         // spawnWorkerInPane()/waitForShellReady() short-circuit instead of polling
         // tmux and timing out with worker_start_shell_not_ready.
@@ -726,7 +726,7 @@ describe('splitTeamWorkerPane multiplexer routing (#3267)', () => {
         vi.stubEnv('TMUX', '/tmp/tmux-1000/default,1,1');
         vi.stubEnv('TMUX_PANE', '%732');
         vi.stubEnv('CMUX_SURFACE_ID', '');
-        const paneId = await splitTeamWorkerPane('%732', 'down', '/tmp');
+        const paneId = (await splitTeamWorkerPaneWithEvidence('%732', 'down', '/tmp')).paneId;
         expect(paneId).toBeNull();
         expect(mockedCalls.execFileArgs.some((args) => args.join(' ').includes('split-window'))).toBe(false);
         expect(mockedCalls.execFileArgs.some((args) => args[0] === 'new-split')).toBe(false);

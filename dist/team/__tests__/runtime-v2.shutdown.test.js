@@ -40,7 +40,6 @@ const tmuxMocks = vi.hoisted(() => {
         tmuxServerIdentity,
         killWorkerPanes: vi.fn(async () => undefined),
         killTeamSession: vi.fn(async () => true),
-        resolveSplitPaneWorkerPaneIds: vi.fn(async (_session, paneIds) => paneIds),
         isWorkerAlive: vi.fn(async () => false),
         getWorkerLiveness,
         getOwnedWorkerLiveness: vi.fn(async (ownership) => {
@@ -82,7 +81,6 @@ vi.mock('../tmux-session.js', async (importOriginal) => {
         ...actual,
         killWorkerPanes: tmuxMocks.killWorkerPanes,
         killTeamSession: tmuxMocks.killTeamSession,
-        resolveSplitPaneWorkerPaneIds: tmuxMocks.resolveSplitPaneWorkerPaneIds,
         isWorkerAlive: tmuxMocks.isWorkerAlive,
         getWorkerLiveness: tmuxMocks.getWorkerLiveness,
         getOwnedWorkerLiveness: tmuxMocks.getOwnedWorkerLiveness,
@@ -171,8 +169,6 @@ describe('shutdownTeamV2 detached worktree cleanup', () => {
         previousOmcStateDir = process.env.OMC_STATE_DIR;
         tmuxMocks.killWorkerPanes.mockClear();
         tmuxMocks.killTeamSession.mockClear();
-        tmuxMocks.resolveSplitPaneWorkerPaneIds.mockClear();
-        tmuxMocks.resolveSplitPaneWorkerPaneIds.mockImplementation(async (_session, paneIds) => paneIds);
         tmuxMocks.isWorkerAlive.mockReset();
         tmuxMocks.isWorkerAlive.mockResolvedValue(false);
         tmuxMocks.getWorkerLiveness.mockReset();

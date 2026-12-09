@@ -1010,8 +1010,8 @@ function transformHostTerminology(value) {
       '`provider`: `claude` | `codex` | `gemini` | `grok` | `cursor` | `antigravity` | `copilot`',
     ],
     [
-      'Gemini, Grok, and Cursor accept no effort field.',
-      'Gemini, Grok, Cursor, and Copilot accept no per-role effort field.',
+      'Gemini and Cursor accept no effort field.',
+      'Gemini, Cursor, and Copilot accept no per-role effort field.',
     ],
     [
       '(`codex`, `gemini`, `grok`,\n   `cursor-agent`, `agy`)',
@@ -1386,7 +1386,26 @@ function renderCopilotSetupBody() {
   `);
 }
 
-function renderCopilotDoctorBody() {
+function renderCopilotDoctorBody(_entry, sourceBody) {
+  const sourceJevSection = sourceBody.match(
+    /^### Step 8: Check Jev Configuration\n[\s\S]*?(?=\n---(?:\n|$))/m,
+  )?.[0].trim();
+  if (!sourceJevSection) {
+    throw new Error('omc-doctor Jev configuration section is missing');
+  }
+  const commandIntro = 'Run `omc jev status --json` first:';
+  const hostIntro = 'For Copilot, run both commands with `OMC_HOST=copilot` in their process environment.';
+  if (!sourceJevSection.includes(commandIntro) || !sourceJevSection.includes(hostIntro)
+    || sourceJevSection.indexOf(hostIntro) > sourceJevSection.indexOf(commandIntro)) {
+    throw new Error('omc-doctor Jev command guidance is missing');
+  }
+  const jevSection = sourceJevSection.replace(
+    /^In Claude Code, variables are read from the process environment first, then from the `env` block of the settings file of the configuration directory;[^\n]*$/m,
+    'Copilot reads Jev variables only from the process environment, not from Claude Code settings. Say so when a key is reported missing.',
+  );
+  if (jevSection === sourceJevSection) {
+    throw new Error('omc-doctor Jev settings guidance is missing');
+  }
   return cleanTemplate(`
     # Doctor Skill
 
@@ -1447,12 +1466,16 @@ function renderCopilotDoctorBody() {
     run. Qterm and manual terminal integration are not required for the native
     Copilot status line.
 
+    ## Jev configuration
+
+    @@JEV_DOCTOR_SECTION@@
+
     ## Report
 
     Return a table with plugin install, enabled state, package version, Copilot
     contract version, generated skills, generated commands, generated agents, MCP,
-    hooks, status line, and recommended action.
-  `);
+    hooks, status line, Jev status when checked, and recommended action.
+  `).replace('@@JEV_DOCTOR_SECTION@@', jevSection);
 }
 
 function renderCopilotTraceBody() {
@@ -1584,7 +1607,7 @@ function renderSkillBody(body, entry) {
   }
   const renderer = CUSTOM_BODY_RENDERERS.get(strategy);
   if (!renderer) throw new Error(`Unsupported body strategy: ${strategy}`);
-  return renderer(entry);
+  return renderer(entry, body);
 }
 
 function generatedHeader(sourcePath, source) {

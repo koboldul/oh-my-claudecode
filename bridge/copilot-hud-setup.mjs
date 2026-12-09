@@ -1644,7 +1644,7 @@ function buildHudWrapper(packageDir) {
 
 // src/lib/worktree-paths.ts
 import { AsyncLocalStorage } from "node:async_hooks";
-import { closeSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync, openSync, readFileSync as readFileSync4, readSync, realpathSync as realpathSync2, readdirSync, writeFileSync, unlinkSync, statSync } from "fs";
+import { closeSync, existsSync as existsSync3, lstatSync as lstatSync2, mkdirSync, readFileSync as readFileSync4, readSync, realpathSync as realpathSync2, readdirSync, writeFileSync, unlinkSync, statSync } from "fs";
 import { resolve as resolve2, normalize as normalize2, relative, sep as sep2, join as join6, isAbsolute as isAbsolute2, basename as basename2, dirname as dirname4 } from "path";
 import { pathToFileURL } from "url";
 var canonicalWorkingDirectoryRoots = /* @__PURE__ */ new WeakMap();

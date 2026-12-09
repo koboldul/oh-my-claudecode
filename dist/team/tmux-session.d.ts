@@ -366,7 +366,6 @@ export declare function workerPaneBelongsToOwnedProviderTarget(input: {
     serverIdentityDependencies?: TmuxServerIdentityDependencies;
 }): Promise<boolean>;
 export declare function splitTeamWorkerPaneWithEvidence(splitTarget: string, direction: "right" | "down", cwd: string, provider?: WorkerPaneSplitEvidence["provider"], tmuxServerIdentity?: TmuxServerIdentity, serverIdentityDependencies?: TmuxServerIdentityDependencies, herdrWorkspaceId?: string): Promise<WorkerPaneSplitEvidence>;
-export declare function splitTeamWorkerPane(splitTarget: string, direction: "right" | "down", cwd: string): Promise<string | null>;
 /**
  * Darwin strict identity comes only from the contained-fs native addon (no
  * sysctl/ps fallback), so a missing addon is the common cause of an unavailable
@@ -397,7 +396,6 @@ export declare function captureOwnedTeamPane(ownership: WorkerPaneOwnership, opt
     joinWrappedLines?: boolean;
 }): Promise<string>;
 export declare function sendTeamPaneKey(paneId: string, key: string, tmuxServerIdentity?: TmuxServerIdentity): Promise<void>;
-export declare function killTeamPane(paneId: string): Promise<void>;
 /** Test seams for the pane process tree functions; production callers pass none. */
 export interface PaneProcessTreeDependencies {
     readProcessRecords?: () => Promise<Map<number, {
@@ -548,7 +546,6 @@ export declare function isWorkerAlive(paneId: string): Promise<boolean>;
  * Split/dedicated-window callers must not use this normalization.
  */
 export declare function normalizeDetachedSessionTarget(sessionName: string): string | null;
-export declare function resolveSplitPaneWorkerPaneIds(_sessionName: string, recordedPaneIds?: string[], leaderPaneId?: string): Promise<string[]>;
 export type TeamSessionTargetPresence = {
     kind: "owned";
 } | {

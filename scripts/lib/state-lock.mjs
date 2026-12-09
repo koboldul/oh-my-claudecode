@@ -5,6 +5,7 @@ import { spawnSync } from 'child_process';
 import hookSqlite from './hook-sqlite.cjs';
 import processIdentity from './process-identity.cjs';
 import { normalizeProcessStartIdentity } from '../../templates/hooks/lib/process-start-identity.mjs';
+import { readRegularFile } from './regular-file.mjs';
 
 const { openHookDb, sqliteContention } = hookSqlite;
 const SQLITE_NATIVE_BINDING = 'better_sqlite3.node';
@@ -134,7 +135,7 @@ function stateFileLockingTestOverride() {
 
 function readOwner(path) {
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
+    const value = JSON.parse(readRegularFile(path));
     const pid = value.pid;
     if (value.version === undefined && Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(value.timestamp)) {
       return { version: 0, pid, timestamp: value.timestamp };

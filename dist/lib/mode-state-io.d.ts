@@ -99,6 +99,14 @@ export interface StateFileDiscovery {
     completionEvidencePath?: string;
 }
 export declare function findSessionOwnedStateCandidates(mode: string, sessionId: string, directory?: string): StateFileDiscovery[];
+/**
+ * Batched form of findSessionOwnedStateCandidates for every id in sessionIds.
+ * Returns the same candidates in the same order as
+ * sessionIds.flatMap((sid) => findSessionOwnedStateCandidates(mode, sid, directory)),
+ * but resolves each session path and reads each state file once per call
+ * instead of once per requested session (N x N for a broad clear).
+ */
+export declare function findSessionOwnedStateCandidatesForSessions(mode: string, sessionIds: readonly string[], directory?: string): StateFileDiscovery[];
 export declare function findSessionOwnedStateFiles(mode: string, sessionId: string, directory?: string): string[];
 /**
  * Find active session-scoped state files that are safe to treat as orphaned.

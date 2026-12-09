@@ -10,6 +10,7 @@ import type { SessionSummaryState } from './elements/session-summary.js';
 import type { PayloadEstimate } from './payload-estimate.js';
 import type { MissionBoardConfig, MissionBoardState } from './mission-board.js';
 import { DEFAULT_MISSION_BOARD_CONFIG } from './mission-board.js';
+import type { JevLiveState } from '../hooks/jev/live-state.js';
 
 // Re-export for convenience
 import type { AgentKind, IncomingAgentMessage } from './agent-kind.js';
@@ -437,6 +438,9 @@ export interface HudRenderContext {
   /** Session health metrics */
   sessionHealth: SessionHealth | null;
 
+  /** Session ID from Claude Code statusline stdin */
+  sessionId?: string | null;
+
   /** Last-request token usage parsed from transcript message.usage */
   lastRequestTokenUsage?: LastRequestTokenUsage | null;
 
@@ -496,6 +500,9 @@ export interface HudRenderContext {
 
   /** Best-effort local transcript-backed request payload pressure estimate. */
   payloadEstimate?: PayloadEstimate | null;
+
+  /** Jev judgment-point states and open breaker; null while no point runs. */
+  jevState?: JevLiveState | null;
 }
 
 // ============================================================================
@@ -668,6 +675,7 @@ export interface HudElementConfig {
   missionBoard?: boolean;      // Show opt-in mission board above existing HUD detail lines
   promptTime: boolean;        // Show last prompt submission time (HH:MM:SS)
   sessionHealth: boolean;     // Show session health/duration
+  sessionDisplay?: 'duration' | 'id';  // Session display mode: 'duration' (default) or 'id' to show first 8 chars of session ID
   showSessionDuration?: boolean;  // Show session:19m duration display (default: true if sessionHealth is true)
   showHealthIndicator?: boolean;  // Show 🟢/🟡/🔴 health indicator (default: true if sessionHealth is true)
   showTokens?: boolean;           // Show last-request token usage when enabled (tok:i1.2k/o340)
@@ -678,6 +686,7 @@ export interface HudElementConfig {
   callCountsFormat?: CallCountsFormat; // Controls call count icon rendering: auto (platform default), emoji, or ascii
   showLastTool?: boolean;      // Show name of last tool called (tool:Read)
   sessionSummary: boolean;    // Show AI-generated session summary (<20 chars) - generated every 10 turns via claude -p
+  jev?: boolean;              // Show Jev point states and an open breaker (empty while Jev is off)
   maxOutputLines: number;     // Max total output lines to prevent input field shrinkage
   safeMode: boolean;          // Strip ANSI codes and use ASCII-only output to prevent terminal rendering corruption (Issue #346).
                               // Default true. Set to false to explicitly disable even on Windows (e.g. Windows Terminal with ANSI support).
@@ -731,7 +740,7 @@ export const DEFAULT_ELEMENT_ORDER: Required<LayoutConfig> = {
     'omcLabel', 'model', 'effort', 'claudeLabel', 'enterpriseCost', 'rateLimits', 'customBuckets', 'permission', 'thinking',
     'promptTime', 'session', 'tokens', 'ralph', 'autopilot', 'prd',
     'skills', 'lastSkill', 'contextBar', 'agents', 'background',
-    'callCounts', 'lastTool', 'sessionSummary',
+    'callCounts', 'lastTool', 'sessionSummary', 'jev',
   ],
   detail: ['missionBoard', 'agents', 'contextWarning', 'payloadWarning', 'updateHint', 'todos'],
 };
@@ -811,6 +820,7 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
     callCountsFormat: 'auto',  // Preserve platform-based emoji/ASCII defaults unless explicitly overridden
     showLastTool: false,
     sessionSummary: false, // Disabled by default - opt-in AI-generated session summary
+    jev: true,             // Renders nothing while Jev is off
     maxOutputLines: 4,
     safeMode: true,  // Enabled by default to prevent terminal rendering corruption (Issue #346)
   },
@@ -857,6 +867,7 @@ export const PRESET_CONFIGS: Record<HudPreset, Partial<HudElementConfig>> = {
     backgroundTasks: false,
     todos: true,
     permissionStatus: false,
+    jev: true,
     thinking: false,
     thinkingFormat: 'text',
     apiKeySource: false,
@@ -902,6 +913,7 @@ export const PRESET_CONFIGS: Record<HudPreset, Partial<HudElementConfig>> = {
     backgroundTasks: true,
     todos: true,
     permissionStatus: false,
+    jev: true,
     thinking: true,
     thinkingFormat: 'text',
     apiKeySource: false,
@@ -947,6 +959,7 @@ export const PRESET_CONFIGS: Record<HudPreset, Partial<HudElementConfig>> = {
     backgroundTasks: true,
     todos: true,
     permissionStatus: false,
+    jev: true,
     thinking: true,
     thinkingFormat: 'text',
     apiKeySource: true,
@@ -992,6 +1005,7 @@ export const PRESET_CONFIGS: Record<HudPreset, Partial<HudElementConfig>> = {
     backgroundTasks: false,
     todos: true,
     permissionStatus: false,
+    jev: true,
     thinking: true,
     thinkingFormat: 'text',
     apiKeySource: false,
@@ -1037,6 +1051,7 @@ export const PRESET_CONFIGS: Record<HudPreset, Partial<HudElementConfig>> = {
     backgroundTasks: true,
     todos: true,
     permissionStatus: false,
+    jev: true,
     thinking: true,
     thinkingFormat: 'text',
     apiKeySource: true,

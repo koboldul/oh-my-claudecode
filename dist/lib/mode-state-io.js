@@ -2133,6 +2133,75 @@ export function findSessionOwnedStateCandidates(mode, sessionId, directory) {
     }
     return [...matches.values()];
 }
+/**
+ * Batched form of findSessionOwnedStateCandidates for every id in sessionIds.
+ * Returns the same candidates in the same order as
+ * sessionIds.flatMap((sid) => findSessionOwnedStateCandidates(mode, sid, directory)),
+ * but resolves each session path and reads each state file once per call
+ * instead of once per requested session (N x N for a broad clear).
+ */
+export function findSessionOwnedStateCandidatesForSessions(mode, sessionIds, directory) {
+    const baseDir = resolveStateRoot(directory);
+    const discoveries = new Map();
+    const discover = (path) => {
+        if (!discoveries.has(path))
+            discoveries.set(path, discoverStateFile(path));
+        return discoveries.get(path) ?? null;
+    };
+    // Build an index from ownerSessionId to list of discoveries in a single pass.
+    // This eliminates the O(N^2) nested loop from the original flatMap approach.
+    const indexByOwnerSessionId = new Map();
+    const allListedSessionIds = listSessionIds(baseDir);
+    for (const listedSid of allListedSessionIds) {
+        // Use resolveSessionStatePaths branded path; validate gracefully.
+        let sessionPath;
+        try {
+            sessionPath = resolveSessionStatePaths(mode, listedSid, baseDir).sessionScoped;
+        }
+        catch {
+            // Invalid session id from listSessionIds (should not happen, but be defensive).
+            continue;
+        }
+        const candidate = discover(sessionPath);
+        if (candidate?.ownerSessionId) {
+            if (!indexByOwnerSessionId.has(candidate.ownerSessionId)) {
+                indexByOwnerSessionId.set(candidate.ownerSessionId, []);
+            }
+            indexByOwnerSessionId.get(candidate.ownerSessionId).push(candidate);
+        }
+    }
+    // For each requested sessionId, emit its own expected path match, then the indexed owner matches.
+    const results = [];
+    const seenPaths = new Set();
+    for (const sessionId of sessionIds) {
+        // Use resolveSessionStatePaths branded path; validate gracefully.
+        let expectedPath;
+        try {
+            expectedPath = resolveSessionStatePaths(mode, sessionId, baseDir).sessionScoped;
+        }
+        catch {
+            // Invalid session id: skip this one.
+            continue;
+        }
+        const matches = new Map();
+        const expected = discover(expectedPath);
+        if (expected && canClearStateForSession(expected.state, sessionId)) {
+            matches.set(expectedPath, expected);
+        }
+        // Add indexed owner matches, maintaining dedup.
+        for (const candidate of indexByOwnerSessionId.get(sessionId) ?? []) {
+            matches.set(candidate.path, candidate);
+        }
+        // Emit in order, skip duplicates.
+        for (const [path, discovery] of matches) {
+            if (!seenPaths.has(path)) {
+                results.push(discovery);
+                seenPaths.add(path);
+            }
+        }
+    }
+    return results;
+}
 export function findSessionOwnedStateFiles(mode, sessionId, directory) {
     return findSessionOwnedStateCandidates(mode, sessionId, directory).map((candidate) => candidate.path);
 }
