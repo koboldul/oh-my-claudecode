@@ -12,6 +12,7 @@
  * - Continuation enforcement: Ensures tasks complete before stopping
  * - Magic keywords: Special triggers for enhanced behaviors
  */
+import { resolve } from 'node:path';
 import { loadConfig, findContextFiles, loadContextFromFiles } from './config/loader.js';
 import { getAgentDefinitions, omcSystemPrompt } from './agents/definitions.js';
 import { getDefaultMcpServers, toSdkMcpFormat } from './mcp/servers.js';
@@ -79,16 +80,17 @@ export { install, isInstalled, getInstallInfo, isClaudeInstalled, CLAUDE_CONFIG_
  * ```
  */
 export function createOmcSession(options) {
+    const workingDirectory = resolve(options?.workingDirectory ?? process.cwd());
     // Load configuration
-    const loadedConfig = options?.skipConfigLoad ? {} : loadConfig();
+    const loadedConfig = options?.skipConfigLoad ? {} : loadConfig(workingDirectory);
     const config = {
         ...loadedConfig,
         ...options?.config
     };
     // Find and load context files
+    const contextFiles = findContextFiles(workingDirectory);
     let contextAddition = '';
     if (!options?.skipContextInjection && config.features?.autoContextInjection !== false) {
-        const contextFiles = findContextFiles(options?.workingDirectory);
         if (contextFiles.length > 0) {
             contextAddition = `\n\n## Project Context\n\n${loadContextFromFiles(contextFiles)}`;
         }
@@ -145,13 +147,14 @@ export function createOmcSession(options) {
     const state = {
         activeAgents: new Map(),
         backgroundTasks: [],
-        contextFiles: findContextFiles(options?.workingDirectory)
+        contextFiles
     };
     // Create background task manager
     const backgroundTaskManager = createBackgroundTaskManager(state, config);
     return {
         queryOptions: {
             options: {
+                cwd: workingDirectory,
                 systemPrompt,
                 agents,
                 mcpServers: {

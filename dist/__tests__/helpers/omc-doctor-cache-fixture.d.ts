@@ -13,6 +13,7 @@ export declare const NPM_LATEST = "npm-latest";
 export declare const CLAUDE_MD_OPTOUT = "claude-md-optout";
 export declare const CLAUDE_MD_VERSION = "claude-md-version";
 export declare const CACHE_VERSIONS = "cache-versions";
+export declare const CONTAINED_FS = "contained-fs";
 export declare const commands: string[];
 export declare const allCommands: string[];
 export declare function scriptSection(name: string, text?: string): string;

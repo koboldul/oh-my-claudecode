@@ -190,11 +190,11 @@ export const DEFAULT_CONFIG = buildDefaultConfig();
 /**
  * Configuration file locations
  */
-export function getConfigPaths() {
+export function getConfigPaths(workingDirectory = process.cwd()) {
     const userConfigDir = getConfigDir();
     return {
         user: join(userConfigDir, "claude-omc", "config.jsonc"),
-        project: join(process.cwd(), ".claude", "omc.jsonc"),
+        project: join(workingDirectory, ".claude", "omc.jsonc"),
     };
 }
 /**
@@ -710,8 +710,8 @@ function parseTeamRoleOverridesFromEnv() {
         return undefined;
     }
 }
-export function loadConfig() {
-    const paths = getConfigPaths();
+export function loadConfig(workingDirectory) {
+    const paths = getConfigPaths(workingDirectory);
     // Start with fresh defaults so env-based model overrides are resolved at call time
     let config = buildDefaultConfig();
     // Validate workflow profiles in each file before ordinary merging so a malformed

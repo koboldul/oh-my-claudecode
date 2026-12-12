@@ -471,7 +471,7 @@ function readParentLastUserMessage(transcriptPath, sessionId) {
   return undefined;
 }
 
-function recordSlopWarningShadow(callPlan, permissionMode) {
+function recordSlopWarningShadow(callPlan, permissionMode, waitForAnswer) {
   const warned = callPlan.jevObservations?.slopWarning;
   if (typeof warned !== 'boolean') return;
   const toolInput = isRecord(callPlan.call.input)
@@ -486,6 +486,7 @@ function recordSlopWarningShadow(callPlan, permissionMode) {
     questions: SLOP_WARNING_QUESTIONS,
     heuristic: warned,
     permissionMode,
+    waitForAnswer,
   }, { tool_use_id: callPlan.call.id });
 }
 
@@ -649,10 +650,11 @@ function collectJevModelRoutingOverrides(plan, runtime, pending) {
     }
 
     const previousSlopRequestId = jevLastRequestId('slop-warning');
-    const slopResult = recordSlopWarningShadow(callPlan, permissionMode);
+    const applySlopAnswer = jevFlag('OMC_JEV_SLOP_WARNING_APPLY');
+    const slopResult = recordSlopWarningShadow(callPlan, permissionMode, applySlopAnswer);
     const lastSlopRequestId = jevLastRequestId('slop-warning');
     const slopRequestId = lastSlopRequestId !== previousSlopRequestId ? lastSlopRequestId : undefined;
-    if (jevFlag('OMC_JEV_SLOP_WARNING_APPLY')) {
+    if (applySlopAnswer) {
       const noul = jevNoulOf(slopResult, 'slop_advisory');
       if (noul !== undefined) {
         const raw = String(process.env.OMC_JEV_SLOP_WARNING_THRESHOLD ?? '').trim();

@@ -1266,7 +1266,7 @@ describe('outage notice in a hook script', () => {
 
   it('active mode: the request that opens the breaker shows the notice in the same hook output', async () => {
     const stub = await startStub(() => ({ status: 503, headers: { 'Retry-After': '30' } }));
-    const env = jevEnv({ OMC_JEV: 'slop-warning:active', OMC_JEV_BREAKER: '1', OMC_JEV_ENDPOINT: stub.endpoint, OMC_JEV_TIMEOUT_MS: '5000' });
+    const env = jevEnv({ OMC_JEV: 'slop-warning:active', OMC_JEV_SLOP_WARNING_APPLY: '1', OMC_JEV_BREAKER: '1', OMC_JEV_ENDPOINT: stub.endpoint, OMC_JEV_TIMEOUT_MS: '5000' });
     const first = await runEnforcer('session-a', env);
     expect(first.systemMessage).toMatch(/^\[OMC\] Jev requests paused until \d\d:\d\d \(HTTP 503\); hooks decide without Jev until then\.$/);
     expect((await runEnforcer('session-a', env)).systemMessage).toBeUndefined();
@@ -1275,7 +1275,7 @@ describe('outage notice in a hook script', () => {
 
   it('active mode with an open breaker: no request, no wait for the resolver, no missing-response count', async () => {
     const stub = await startStub(() => ({ status: 200, delayMs: 8000 }));
-    const env = jevEnv({ OMC_JEV: 'slop-warning:active', OMC_JEV_BREAKER: '1', OMC_JEV_ENDPOINT: stub.endpoint, OMC_JEV_TIMEOUT_MS: '100' });
+    const env = jevEnv({ OMC_JEV: 'slop-warning:active', OMC_JEV_SLOP_WARNING_APPLY: '1', OMC_JEV_BREAKER: '1', OMC_JEV_ENDPOINT: stub.endpoint, OMC_JEV_TIMEOUT_MS: '100' });
     const state = openBreakerFile(env);
     for (const session of ['session-a', 'session-b', 'session-c', 'session-d']) {
       const output = await runEnforcer(session, env);
@@ -1342,6 +1342,7 @@ describe('active hook and its resolver process', () => {
   function preloadEnv(mode, overrides = {}) {
     return jevEnv({
       OMC_JEV: 'slop-warning:active',
+      OMC_JEV_SLOP_WARNING_APPLY: '1',
       OMC_JEV_BREAKER: '1',
       OMC_JEV_TIMEOUT_MS: '1000',
       NODE_OPTIONS: '--require ' + writePreload(),
@@ -1420,6 +1421,7 @@ describe('active hook and its resolver process', () => {
     }));
     const env = jevEnv({
       OMC_JEV: 'slop-warning:active',
+      OMC_JEV_SLOP_WARNING_APPLY: '1',
       OMC_JEV_BREAKER: '1',
       OMC_JEV_TIMEOUT_MS: '5000',
       OMC_JEV_ENDPOINT: 'http://127.0.0.1:' + server.address().port + '/v1/systemone',

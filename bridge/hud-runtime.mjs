@@ -98,8 +98,21 @@ function getUpdateCheckCachePath() {
 }
 
 // src/utils/encode-project-path.ts
+var MAX_ENCODED_LENGTH = 200;
+function stringHash(value) {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = (hash << 5) - hash + value.charCodeAt(i) | 0;
+  }
+  return hash;
+}
 function encodeProjectPath(projectPath) {
-  return projectPath.replace(/[^a-zA-Z0-9]/g, "-");
+  const sanitized = projectPath.replace(/[^a-zA-Z0-9]/g, "-");
+  if (sanitized.length <= MAX_ENCODED_LENGTH) {
+    return sanitized;
+  }
+  const suffix = Math.abs(stringHash(projectPath)).toString(36);
+  return `${sanitized.slice(0, MAX_ENCODED_LENGTH)}-${suffix}`;
 }
 
 // src/lib/worktree-paths.ts
@@ -4358,7 +4371,7 @@ var DEFAULT_HUD_LABELS = {
   ralph: "ralph",
   background: "bg",
   thinking: "thinking",
-  model: "Model",
+  model: "model",
   staged: "+",
   modified: "!",
   untracked: "?",
@@ -10171,16 +10184,16 @@ function getWorktreeInfo(cwd) {
 function renderGitRepo(cwd) {
   const repo = getGitRepoName(cwd);
   if (!repo) return null;
-  return `${dim("repo:")}${cyan(repo)}`;
+  return `${dim("repo:[")}${cyan(repo)}${dim("]")}`;
 }
 function renderGitBranch(cwd) {
   const branch = getGitBranch(cwd);
   if (!branch) return null;
   const wtInfo = getWorktreeInfo(cwd);
   if (wtInfo.isWorktree && wtInfo.worktreeName) {
-    return `${dim("branch:")}${cyan(branch)} ${dim("(wt:")}${cyan(wtInfo.worktreeName)}${dim(")")}`;
+    return `${dim("branch:[")}${cyan(branch)}${dim("]")} ${dim("wt:[")}${cyan(wtInfo.worktreeName)}${dim("]")}`;
   }
-  return `${dim("branch:")}${cyan(branch)}`;
+  return `${dim("branch:[")}${cyan(branch)}${dim("]")}`;
 }
 function getGitStatusCounts(cwd) {
   const key = cwd ? resolve6(cwd) : process.cwd();
@@ -10384,7 +10397,7 @@ function formatModelName(modelId, format2 = "short") {
 function renderModel(modelId, format2 = "versioned", labels = DEFAULT_HUD_LABELS) {
   const name = formatModelName(modelId, format2);
   if (!name) return null;
-  return cyan(`${labels.model}: ${name}`);
+  return cyan(`${labels.model}:[${name}]`);
 }
 
 // src/hud/elements/effort.ts
@@ -11125,6 +11138,7 @@ function findLastCompactBoundaryEndOffset(transcriptPath, size) {
         if (line && isCompactBoundaryLine(line.line)) {
           return line.endOffset;
         }
+        if (index === 0) break;
         index = chunk.lastIndexOf(COMPACT_BOUNDARY_MARKER_BYTES, index - 1);
       }
       if (start === 0) break;
@@ -11140,32 +11154,37 @@ function countLocalApiRequestRecordBytes(transcriptPath, start, end) {
   const fd = openSync8(transcriptPath, "r");
   try {
     const chunk = Buffer.allocUnsafe(SCAN_CHUNK_BYTES);
-    const prefix = Buffer.allocUnsafe(LOCAL_API_REQUEST_PREFIX.length);
+    const prefix = LOCAL_API_REQUEST_PREFIX;
     let excludedBytes = 0;
-    let lineStart = start;
-    const countLine2 = (lineEndExclusive) => {
-      const lineLength = lineEndExclusive - lineStart;
-      if (lineLength >= prefix.length) {
-        const bytesRead = readSync5(fd, prefix, 0, prefix.length, lineStart);
-        if (bytesRead === prefix.length && prefix.equals(LOCAL_API_REQUEST_PREFIX)) {
-          excludedBytes += lineLength;
-        }
-      }
-      lineStart = lineEndExclusive;
-    };
+    let lineLength = 0;
+    let matchesPrefix = true;
     let position = start;
     while (position < end) {
-      const length = Math.min(SCAN_CHUNK_BYTES, end - position);
-      readSync5(fd, chunk, 0, length, position);
+      const requested = Math.min(SCAN_CHUNK_BYTES, end - position);
+      const length = readSync5(fd, chunk, 0, requested, position);
+      if (length === 0) break;
       const view = chunk.subarray(0, length);
-      let newline = view.indexOf(10);
-      while (newline !== -1) {
-        countLine2(position + newline + 1);
-        newline = view.indexOf(10, newline + 1);
+      let offset = 0;
+      while (offset < length) {
+        const newline = view.indexOf(10, offset);
+        const next = newline === -1 ? length : newline + 1;
+        while (matchesPrefix && offset < next && lineLength < prefix.length) {
+          matchesPrefix = view[offset] === prefix[lineLength];
+          offset++;
+          lineLength++;
+        }
+        lineLength += next - offset;
+        offset = next;
+        if (newline !== -1 || position + offset === end) {
+          if (matchesPrefix && lineLength >= prefix.length) {
+            excludedBytes += lineLength;
+          }
+          lineLength = 0;
+          matchesPrefix = true;
+        }
       }
       position += length;
     }
-    if (lineStart < end) countLine2(end);
     return excludedBytes;
   } finally {
     closeSync9(fd);

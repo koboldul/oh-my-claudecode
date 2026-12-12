@@ -1,5 +1,5 @@
 import type { CliAgentType } from './model-contract.js';
-export type PaneTrustPromptKind = 'directory' | 'claude_directory' | 'codex_directory' | 'codex_hooks' | 'cursor_workspace_trust';
+export type PaneTrustPromptKind = 'directory' | 'claude_directory' | 'codex_directory' | 'codex_resume_picker' | 'codex_hooks' | 'cursor_workspace_trust';
 /**
  * What one pane capture shows. The signals are independent: a working provider
  * keeps its input box drawn, so `idlePrompt` and `busy` are often both true.

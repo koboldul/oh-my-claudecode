@@ -326,6 +326,10 @@ export function getContract(agentType) {
     }
     return contract;
 }
+/** Return the provider's executable name without applying runtime policy gates. */
+export function getCliBinaryName(agentType) {
+    return CONTRACTS[agentType].binary;
+}
 function validateBinaryRef(binary) {
     if (isAbsolute(binary))
         return;

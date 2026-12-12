@@ -95,6 +95,7 @@ import {
   type WorkerLaunchContext,
 } from "./worker-launch-ack.js";
 import { resolveRuntimeCliPath } from "./runtime-owner-client.js";
+import { isHerdrPaneId as _isHerdrPaneId } from "./pane-id.js";
 import { readFencedPaneTree } from "./pane-tree-read.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -945,11 +946,7 @@ export function resolveTeamMultiplexer(
 }
 
 /** Herdr pane ids look like `wN:pM` (workspace-qualified, never `%N`). */
-export function isHerdrPaneId(value: string | undefined): boolean {
-  return (
-    typeof value === "string" && /^w[0-9a-z]+:p[0-9a-z]+$/i.test(value.trim())
-  );
-}
+export const isHerdrPaneId = _isHerdrPaneId;
 
 /** Herdr team sessions are persisted as `herdr:<workspace_id>`. */
 export function isHerdrSessionTarget(
@@ -4797,6 +4794,7 @@ export type StartupPaneReadyResult =
         | "selector_persistent"
         | "cursor_workspace_untrusted"
         | "codex_workspace_untrusted"
+        | "codex_resume_picker_active"
         | "claude_bypass_permissions_consent_required"
         | "claude_onboarding_required"
         | "pane_busy"
@@ -4915,6 +4913,11 @@ export async function waitForStartupPaneReady(
       // settings. Never type a task or grant that trust on the user's behalf.
       if (selector === "codex_directory")
         return { ok: false, reason: "codex_workspace_untrusted" };
+      // Codex 0.177.3+ shows a resume picker when earlier sessions exist. The
+      // default choice moves the worker to another folder and prevents task
+      // execution. Never accept the picker's default on the user's behalf.
+      if (selector === "codex_resume_picker")
+        return { ok: false, reason: "codex_resume_picker_active" };
       // cursor-agent's workspace-trust banner has no selectable answer and the
       // process is already gone, so there is nothing to drive. Report it under
       // its own reason instead of blocking until readiness_timeout.
@@ -5039,6 +5042,7 @@ async function startupPaneSubmitBlockReason(
     context.provider,
   );
   if (selector === "codex_directory") return "codex_workspace_untrusted";
+  if (selector === "codex_resume_picker") return "codex_resume_picker_active";
   if (selector === "cursor_workspace_trust")
     return "cursor_workspace_untrusted";
   if (selector) return "selector_persistent";

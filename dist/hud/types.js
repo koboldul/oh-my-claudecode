@@ -13,7 +13,7 @@ export const DEFAULT_HUD_LABELS = {
     ralph: 'ralph',
     background: 'bg',
     thinking: 'thinking',
-    model: 'Model',
+    model: 'model',
     staged: '+',
     modified: '!',
     untracked: '?',

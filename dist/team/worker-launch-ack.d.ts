@@ -243,6 +243,11 @@ export declare function materializeProviderSpawnInvocation(invocation: ProviderS
     /** Bind the supervisor's completion marker to this validated launch spec. */
     completionIdentity?: WorkerLaunchBootstrapSpec;
 }): Promise<MaterializedProviderSpawnInvocation>;
+export declare function workerSupervisorCommand(command: string, args: string[], paneId: string | undefined, platform: NodeJS.Platform, tty: boolean): {
+    command: string;
+    args: string[];
+    detached: boolean;
+};
 export declare function runWorkerLaunchBootstrap(value: unknown): Promise<WorkerLaunchBootstrapResult>;
 export {};
 //# sourceMappingURL=worker-launch-ack.d.ts.map

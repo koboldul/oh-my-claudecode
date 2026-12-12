@@ -72,7 +72,7 @@ export function formatRebaseConflictForWorker(args) {
 ${fileList}
 
 Resolve conflicts in your own pane, then \`git add <files>\` and \`git rebase --continue\`.
-Cadence stays paused until \`.git/rebase-merge\` is gone.
+Cadence stays paused until Git clears the rebase state.
 
 Or run \`git rebase --abort\` to bail and return to the pre-rebase state.`;
 }

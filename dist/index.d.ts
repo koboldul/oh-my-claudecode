@@ -43,7 +43,7 @@ export { install, isInstalled, getInstallInfo, isClaudeInstalled, CLAUDE_CONFIG_
 export interface OmcOptions {
     /** Custom configuration (merged with loaded config) */
     config?: Partial<PluginConfig>;
-    /** Working directory (default: process.cwd()) */
+    /** Directory for project config, context, and SDK execution (default: process.cwd()) */
     workingDirectory?: string;
     /** Skip loading config files */
     skipConfigLoad?: boolean;
@@ -61,6 +61,7 @@ export interface OmcSession {
     /** The query options to pass to Claude Agent SDK */
     queryOptions: {
         options: {
+            cwd: string;
             systemPrompt: string;
             agents: Record<string, {
                 description: string;

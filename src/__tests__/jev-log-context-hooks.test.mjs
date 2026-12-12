@@ -108,7 +108,8 @@ function runHook(context, script, input, point, overrides = {}) {
 function pointLines(context, point) {
   const logPath = join(context.logDir, 'shadow.jsonl');
   if (!existsSync(logPath)) return [];
-  return readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean)
+  // A detached resolver may still be appending the final JSONL line.
+  return readFileSync(logPath, 'utf8').split('\n').slice(0, -1).filter(Boolean)
     .map((line) => JSON.parse(line))
     .filter((entry) => entry.point === point);
 }
@@ -130,12 +131,14 @@ const CASES = [
   {
     hook: 'keyword-detector.mjs',
     point: 'intent',
+    expectedMode: 'active',
     input: (cwd) => ({ cwd, session_id: 'session-kd', prompt: '/oh-my-claudecode:intent Describe the problem.' }),
     ids: { session_id: 'session-kd' },
   },
   {
     hook: 'pre-tool-enforcer.mjs',
     point: 'model-routing',
+    expectedMode: 'active',
     input: (cwd) => ({
       cwd,
       session_id: 'session-pte',
@@ -150,6 +153,7 @@ const CASES = [
   {
     hook: 'post-tool-verifier.mjs',
     point: 'context-pruning',
+    expectedMode: 'active',
     input: (cwd) => ({
       cwd,
       session_id: 'session-ptv',
@@ -163,12 +167,14 @@ const CASES = [
   {
     hook: 'persistent-mode.mjs',
     point: 'learner-extraction',
+    expectedMode: 'active',
     input: (cwd) => ({ cwd, session_id: 'session-pm', last_assistant_message: 'The issue was a race condition. I fixed it with a lock.' }),
     ids: { session_id: 'session-pm' },
   },
   {
     hook: 'code-simplifier.mjs',
     point: 'simplifier-trigger',
+    expectedMode: 'active',
     setup: initGitWithChange,
     input: (cwd) => ({ cwd, session_id: 'session-cs' }),
     ids: { session_id: 'session-cs' },
@@ -176,16 +182,21 @@ const CASES = [
 ];
 
 describe('hook scripts with OMC_JEV_LOG_CONTEXT=1', () => {
-  it.each(CASES)('$hook logs the ids of its hook input with the $point line', async ({ hook, point, input, ids, setup }) => {
+  it.each(CASES)('$hook logs the ids of its hook input with the $point line', async ({ hook, point, expectedMode, input, ids, setup }) => {
     const context = makeContext();
     setup?.(context);
     await runHook(context, hook, input(context.cwd), point, { OMC_JEV_LOG_CONTEXT: '1' });
     const lines = pointLines(context, point);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ ...ids, cwd: context.cwd, request_id: expect.stringMatching(UUID), mode: 'active' });
+    expect(lines[0]).toMatchObject({ ...ids, cwd: context.cwd, request_id: expect.stringMatching(UUID), mode: expectedMode });
   }, 60_000);
 
-  it.each(['1', '0'])('pre-tool-enforcer honors OMC_JEV_LOG_CONTEXT=%s for Copilot batch call IDs', async (logContext) => {
+  it.each([
+    { logContext: '1', apply: undefined, expectedMode: 'shadow' },
+    { logContext: '0', apply: undefined, expectedMode: 'shadow' },
+    { logContext: '1', apply: '1', expectedMode: 'active' },
+    { logContext: '0', apply: '1', expectedMode: 'active' },
+  ])('pre-tool-enforcer honors OMC_JEV_LOG_CONTEXT=$logContext for Copilot batch call IDs with apply=$apply', async ({ logContext, apply, expectedMode }) => {
     const context = makeContext();
     const callIds = ['toolu_batch_first', 'toolu_batch_second'];
     await runHook(context, 'pre-tool-enforcer.mjs', {
@@ -196,16 +207,29 @@ describe('hook scripts with OMC_JEV_LOG_CONTEXT=1', () => {
         name: 'view',
         args: JSON.stringify({ path: join(context.cwd, `${id}.ts`) }),
       })),
-    }, 'slop-warning', { OMC_HOST: 'copilot', OMC_JEV_LOG_CONTEXT: logContext });
-    const lines = pointLines(context, 'slop-warning');
+    }, 'slop-warning', {
+      OMC_HOST: 'copilot',
+      OMC_JEV_LOG_CONTEXT: logContext,
+      OMC_JEV_SLOP_WARNING_APPLY: apply,
+      OMC_JEV_BREAKER: '',
+      OMC_JEV_MAX_RPM: '',
+    });
+    let lines = pointLines(context, 'slop-warning');
+    for (let attempt = 0; lines.length < callIds.length && attempt < 200; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      lines = pointLines(context, 'slop-warning');
+    }
+    // Detached resolvers can finish in either order.
+    lines.sort((a, b) => callIds.indexOf(a.tool_use_id) - callIds.indexOf(b.tool_use_id));
     expect(lines.map((line) => line.tool_use_id)).toEqual(logContext === '1' ? callIds : [undefined, undefined]);
+    expect(lines.map((line) => line.mode)).toEqual([expectedMode, expectedMode]);
     if (logContext === '0') return;
     for (const line of lines) {
       expect(line).toMatchObject({
         session_id: 'session-pte-batch',
         cwd: context.cwd,
         request_id: expect.stringMatching(UUID),
-        mode: 'active',
+        mode: expectedMode,
       });
     }
     expect(lines[0].request_id).not.toBe(lines[1].request_id);

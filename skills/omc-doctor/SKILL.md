@@ -178,6 +178,18 @@ touch "$C/.omc-write-probe" 2>/dev/null && rm -f "$C/.omc-write-probe" && echo "
 - If `node` is missing or fails: CRITICAL - OMC hooks and Ralph cannot run without Node (see https://nodejs.org for installers; nvm/fnm users need Node on the PATH of non-interactive shells)
 - If the config dir is not writable: WARN - Ralph state persistence will fail until it is writable
 
+**Native module for team and graph commands**:
+
+```bash
+S=; for R in "${CLAUDE_PLUGIN_ROOT}" "${OMC_PLUGIN_ROOT:-}"; do [ "${R#*[![:space:]]}" != "$R" ] && [ -f "$R/scripts/omc-doctor.mjs" ] && { S="$R/scripts/omc-doctor.mjs"; break; }; done; [ -n "$S" ] || { R=$(node -p '(require("child_process").spawnSync("npm root -g",{encoding:"utf8",timeout:5000,shell:true}).stdout||"").trim()' 2>/dev/null)/oh-my-claude-sisyphus; [ -f "$R/scripts/omc-doctor.mjs" ] && S="$R/scripts/omc-doctor.mjs"; }; [ -n "$S" ] || { echo "omc-doctor: plugin files not found: scripts/omc-doctor.mjs is missing under CLAUDE_PLUGIN_ROOT, under OMC_PLUGIN_ROOT and in the global npm package, or the variables are unset. Reinstall or update the plugin (omc update, or claude plugin update oh-my-claudecode), restart Claude Code and run the doctor again"; exit 1; }
+node "$S" contained-fs
+```
+
+**Diagnosis**:
+- If it prints `contained-fs: present at <path>`: OK
+- If it prints `contained-fs: missing at <path>`: WARN - `omc team` and graph commands fail until it is built; the next line is the build command for this installation (run it once per installed version; it needs a C compiler and the Node headers)
+- If it prints `contained-fs: unable to locate the OMC package`: WARN - the check could not run
+
 ### Step 6: Check for Stale Plugin Cache
 
 ```bash
@@ -247,6 +259,8 @@ copilot --version
 - If it reports any other earlier version: CRITICAL - unsupported; upgrade GitHub Copilot CLI to at least 1.0.72-1 using the same package manager used to install it, then rerun `copilot --version`.
 - If it reports any other later version: WARN - compatibility is unverified, not failed. Continue diagnostics, but note that contract fixtures and live qualification have not yet passed for that version.
 - When the OMC terminal CLI is available, `omc doctor copilot` performs this compatibility check and `omc doctor copilot --json` emits the structured result.
+
+For Copilot, also run `node "<Copilot plugin root from Step 0>/scripts/omc-doctor.mjs" contained-fs` and apply Step 5's native-module diagnosis. If the script is missing, report the check as unavailable.
 
 ### C2: Confirm skills, agents, MCP server, and hooks loaded
 
@@ -346,6 +360,7 @@ Report rows for the host(s) detected in Step 0. Rows marked _(Claude only)_ / _(
 | Legacy Scripts (~/.claude/hooks/) _(Claude only)_ | OK/WARN | ... |
 | CLAUDE.md _(Claude only)_ | OK/INFO/WARN/CRITICAL | ... |
 | Ralph Runtime Prerequisites (Node, config dir) | OK/CRITICAL | applies to both hosts |
+| Native module (contained-fs) | OK/WARN | Step 5 / Copilot plugin root |
 | Plugin Cache _(Claude only)_ | OK/WARN | ... |
 | Legacy Agents (~/.claude/agents/) _(Claude only)_ | OK/WARN | ... |
 | Legacy Commands (~/.claude/commands/) _(Claude only)_ | OK/WARN | ... |

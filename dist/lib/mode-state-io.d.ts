@@ -140,10 +140,11 @@ export declare function writeModeStateIfAbsent(mode: string, state: Record<strin
  *
  * Strips the `_meta` envelope so callers get the original state shape.
  * Handles files written before _meta was introduced (no-op strip).
+ * Callers can report read or parse errors via onReadError. Missing files are silent.
  *
  * @returns The parsed state (without _meta) or null if not found / unreadable.
  */
-export declare function readModeState<T = Record<string, unknown>>(mode: string, directory?: string, sessionId?: string): T | null;
+export declare function readModeState<T = Record<string, unknown>>(mode: string, directory?: string, sessionId?: string, onReadError?: (error: unknown) => void): T | null;
 /** Read the persisted state envelope, retaining `_meta` for authorization checks. */
 export declare function readModeStateWithMeta<T = Record<string, unknown>>(mode: string, directory?: string, sessionId?: string): T | null;
 /**

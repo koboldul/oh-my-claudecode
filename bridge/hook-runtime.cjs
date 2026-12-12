@@ -108,12 +108,26 @@ var init_config_dir = __esm({
 });
 
 // src/utils/encode-project-path.ts
-function encodeProjectPath(projectPath) {
-  return projectPath.replace(/[^a-zA-Z0-9]/g, "-");
+function stringHash(value) {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = (hash << 5) - hash + value.charCodeAt(i) | 0;
+  }
+  return hash;
 }
+function encodeProjectPath(projectPath) {
+  const sanitized = projectPath.replace(/[^a-zA-Z0-9]/g, "-");
+  if (sanitized.length <= MAX_ENCODED_LENGTH) {
+    return sanitized;
+  }
+  const suffix = Math.abs(stringHash(projectPath)).toString(36);
+  return `${sanitized.slice(0, MAX_ENCODED_LENGTH)}-${suffix}`;
+}
+var MAX_ENCODED_LENGTH;
 var init_encode_project_path = __esm({
   "src/utils/encode-project-path.ts"() {
     "use strict";
+    MAX_ENCODED_LENGTH = 200;
   }
 });
 
@@ -6467,11 +6481,11 @@ function buildDefaultConfig() {
     }
   };
 }
-function getConfigPaths() {
+function getConfigPaths(workingDirectory = process.cwd()) {
   const userConfigDir = getConfigDir();
   return {
     user: (0, import_path14.join)(userConfigDir, "claude-omc", "config.jsonc"),
-    project: (0, import_path14.join)(process.cwd(), ".claude", "omc.jsonc")
+    project: (0, import_path14.join)(workingDirectory, ".claude", "omc.jsonc")
   };
 }
 function loadJsoncFile(path3) {
@@ -6895,8 +6909,8 @@ function parseTeamRoleOverridesFromEnv() {
     return void 0;
   }
 }
-function loadConfig() {
-  const paths = getConfigPaths();
+function loadConfig(workingDirectory) {
+  const paths = getConfigPaths(workingDirectory);
   let config = buildDefaultConfig();
   const userConfig = loadJsoncFile(paths.user);
   if (userConfig) {
@@ -7801,6 +7815,25 @@ function codexTrustQuestionIsActive(lines) {
   const previousChoiceWasRendered = lines.slice(lastQuestionIndex + 1, lastPromptIndex).some((line) => isTrustChoice(promptText(line)));
   return activePrompt === "" && !previousChoiceWasRendered;
 }
+function codexResumePickerIsActive(lines) {
+  const codexPromptLine = PANE_PATTERNS.codex.idlePromptLine;
+  const promptText = (line) => line.replace(codexPromptLine, "");
+  const isPickerChoice = (text) => /^\d\.\s/.test(text);
+  const lastPickerHeaderIndex = lines.findLastIndex(
+    (line) => /Working\s+directory\s+·\s+resume/i.test(line)
+  );
+  if (lastPickerHeaderIndex < 0) return false;
+  const pickerContent = lines.slice(lastPickerHeaderIndex).join("\n");
+  if (!/Use\s+session\s+directory/i.test(pickerContent) || !/Use\s+current\s+directory/i.test(pickerContent)) {
+    return false;
+  }
+  const lastPromptIndex = lines.findLastIndex(
+    (line) => codexPromptLine.test(line)
+  );
+  if (lastPromptIndex < lastPickerHeaderIndex) return true;
+  const activePrompt = promptText(lines[lastPromptIndex]);
+  return isPickerChoice(activePrompt);
+}
 function claudeTrustQuestionStartsAt(lines, index) {
   return /(?:Do you trust the files in this folder|Quick safety check:\s*Is this a project you created or one you trust)\?/i.test(
     lines.slice(index, index + 3).join(" ")
@@ -7857,6 +7890,9 @@ function detectClaudeStartupDialog(captured) {
 function detectTrustPrompt(lines, kinds) {
   const tail = lines.slice(-12);
   const tailHas = (pattern) => tail.some((line) => pattern.test(line));
+  if (kinds.includes("codex_resume_picker") && codexResumePickerIsActive(lines)) {
+    return "codex_resume_picker";
+  }
   if (kinds.includes("codex_directory") && codexTrustQuestionIsActive(lines)) {
     return "codex_directory";
   }
@@ -7934,7 +7970,7 @@ function paneHasActiveTask(captured, provider) {
 }
 function paneLooksReady(captured, provider) {
   const signals = observePane(captured, provider);
-  if (signals.trust === "cursor_workspace_trust" || signals.trust === "codex_directory")
+  if (signals.trust === "cursor_workspace_trust" || signals.trust === "codex_directory" || signals.trust === "codex_resume_picker")
     return false;
   if (signals.trust) return true;
   if (signals.bootstrapping) return false;
@@ -7989,7 +8025,7 @@ var init_pane_readiness = __esm({
       },
       codex: {
         ...SHARED_PATTERNS,
-        trustKinds: ["codex_directory", ...SHARED_PATTERNS.trustKinds],
+        trustKinds: ["codex_resume_picker", "codex_directory", ...SHARED_PATTERNS.trustKinds],
         verifiedVersion: "0.167.0",
         startupActivity: "busy_line"
       },
@@ -8009,6 +8045,7 @@ var init_pane_readiness = __esm({
     UNKNOWN_PROVIDER_PATTERNS = {
       ...SHARED_PATTERNS,
       trustKinds: [
+        "codex_resume_picker",
         "codex_directory",
         "cursor_workspace_trust",
         "claude_directory",
@@ -8598,6 +8635,16 @@ var init_host_load_gate = __esm({
   "src/lib/host-load-gate.ts"() {
     "use strict";
     init_paths();
+  }
+});
+
+// src/team/pane-id.ts
+function isHerdrPaneId(value) {
+  return typeof value === "string" && /^w[0-9a-z]+:p[0-9a-z]+$/i.test(value.trim());
+}
+var init_pane_id = __esm({
+  "src/team/pane-id.ts"() {
+    "use strict";
   }
 });
 
@@ -9751,6 +9798,7 @@ var init_worker_launch_ack = __esm({
     init_atomic_write();
     init_file_lock();
     init_host_load_gate();
+    init_pane_id();
     WORKER_LAUNCH_SCHEMA_VERSION = 1;
     DEFAULT_ACK_TIMEOUT_MS = 8e3;
     DEFAULT_POLL_INTERVAL_MS = 25;
@@ -9992,7 +10040,7 @@ __export(tmux_session_exports, {
   injectToLeaderPane: () => injectToLeaderPane,
   invokeDirectMailboxEffect: () => invokeDirectMailboxEffect,
   isCmuxSurfaceTarget: () => isCmuxSurfaceTarget,
-  isHerdrPaneId: () => isHerdrPaneId,
+  isHerdrPaneId: () => isHerdrPaneId2,
   isHerdrSessionTarget: () => isHerdrSessionTarget,
   isPosixTmuxSession: () => isPosixTmuxSession,
   isSessionAlive: () => isSessionAlive,
@@ -10535,7 +10583,7 @@ function isCmuxSurfaceTarget(value) {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.startsWith("%")) return false;
-  if (isHerdrPaneId(trimmed)) return false;
+  if (isHerdrPaneId2(trimmed)) return false;
   return isCmuxContext();
 }
 function resolveTeamMultiplexer(explicit, env = process.env) {
@@ -10550,14 +10598,11 @@ function resolveTeamMultiplexer(explicit, env = process.env) {
   }
   return "tmux";
 }
-function isHerdrPaneId(value) {
-  return typeof value === "string" && /^w[0-9a-z]+:p[0-9a-z]+$/i.test(value.trim());
-}
 function isHerdrSessionTarget(value) {
   return typeof value === "string" && value.trim().startsWith("herdr:");
 }
 function providerForTeamTarget(sessionName2, paneId) {
-  if (isHerdrSessionTarget(sessionName2) || isHerdrPaneId(paneId ?? void 0))
+  if (isHerdrSessionTarget(sessionName2) || isHerdrPaneId2(paneId ?? void 0))
     return "herdr";
   if (typeof sessionName2 === "string" && sessionName2.startsWith("cmux:") || typeof paneId === "string" && paneId.trim().length > 0 && !paneId.trim().startsWith("%")) {
     return "cmux";
@@ -10753,7 +10798,7 @@ function parseCmuxResourceIds(output, collectionName) {
 async function verifyTeamTargetOwnership(target, dependencies = defaultMailboxTargetOwnershipDependencies) {
   const isNativeCmuxPaneFormat = !TMUX_MAILBOX_PANE_ID.test(target.paneId);
   let expectedProvider;
-  if (isHerdrSessionTarget(target.providerTarget) && isHerdrPaneId(target.paneId)) {
+  if (isHerdrSessionTarget(target.providerTarget) && isHerdrPaneId2(target.paneId)) {
     expectedProvider = "herdr";
   } else if (target.providerTarget.startsWith("cmux:") && isNativeCmuxPaneFormat) {
     expectedProvider = "cmux";
@@ -10763,7 +10808,7 @@ async function verifyTeamTargetOwnership(target, dependencies = defaultMailboxTa
   if (target.provider !== expectedProvider)
     return { kind: "provider_mismatch" };
   if (target.provider === "herdr") {
-    if (typeof target.providerTarget !== "string" || target.providerTarget.length === 0 || target.providerTarget !== target.providerTarget.trim() || !isHerdrPaneId(target.paneId)) {
+    if (typeof target.providerTarget !== "string" || target.providerTarget.length === 0 || target.providerTarget !== target.providerTarget.trim() || !isHerdrPaneId2(target.paneId)) {
       return { kind: "unavailable" };
     }
     try {
@@ -11189,7 +11234,7 @@ function resolveTeamShellReadyTimeoutMs(env = process.env, explicitTimeoutMs) {
   return parsed !== null && parsed > 0 ? parsed : 5e3;
 }
 async function waitForShellReady(paneId, opts = {}) {
-  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId(paneId)) return true;
+  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId2(paneId)) return true;
   if (!opts.tmuxServerIdentity) return false;
   if (!isValidTmuxServerIdentity(opts.tmuxServerIdentity) || await observeTmuxServerIdentity(opts.tmuxServerIdentity) !== "matching")
     return false;
@@ -11217,7 +11262,7 @@ async function waitForShellReady(paneId, opts = {}) {
   return false;
 }
 async function verifyWorkerStartCommandDelivered(paneId, startCmd, tmuxServerIdentity) {
-  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId(paneId)) return true;
+  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId2(paneId)) return true;
   if (!tmuxServerIdentity) return false;
   const expected = normalizeTmuxCapture(startCmd);
   const compactExpected = normalizeTmuxCaptureForDelivery(startCmd);
@@ -11246,7 +11291,7 @@ function resolveTeamStartSubmitTimeoutMs(env = process.env, explicitTimeoutMs) {
   return parsed !== null && parsed > 0 ? parsed : 8e3;
 }
 async function verifyWorkerStartCommandSubmitted(paneId, startCmd, opts = {}) {
-  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId(paneId)) return true;
+  if (isCmuxSurfaceTarget(paneId) || isHerdrPaneId2(paneId)) return true;
   if (!opts.tmuxServerIdentity) return false;
   const expected = normalizeTmuxCapture(startCmd);
   const compactExpected = normalizeTmuxCaptureForDelivery(startCmd);
@@ -11676,7 +11721,7 @@ async function workerPaneBelongsToOwnedProviderTarget(input) {
 async function splitTeamWorkerPaneWithEvidence(splitTarget, direction, cwd, provider = isCmuxContext() ? "cmux" : "tmux", tmuxServerIdentity, serverIdentityDependencies, herdrWorkspaceId) {
   try {
     if (provider === "herdr") {
-      const workspaceId = herdrWorkspaceId || (isHerdrPaneId(splitTarget) ? herdrWorkspaceIdFromPaneId(splitTarget) : null);
+      const workspaceId = herdrWorkspaceId || (isHerdrPaneId2(splitTarget) ? herdrWorkspaceIdFromPaneId(splitTarget) : null);
       if (!workspaceId) {
         return {
           commandSucceeded: false,
@@ -12473,7 +12518,7 @@ async function createTeamSession(teamName, workerCount, cwd, options = {}) {
 async function spawnWorkerInPane(sessionName2, paneId, config) {
   validateTeamName(config.teamName);
   const ownedTmuxIdentity = config.tmuxServerIdentity;
-  if (!isCmuxSurfaceTarget(paneId) && !isHerdrPaneId(paneId) && !ownedTmuxIdentity) {
+  if (!isCmuxSurfaceTarget(paneId) && !isHerdrPaneId2(paneId) && !ownedTmuxIdentity) {
     throw new Error("worker_start_tmux_server_identity_missing");
   }
   if (ownedTmuxIdentity) {
@@ -12525,7 +12570,7 @@ async function spawnWorkerInPane(sessionName2, paneId, config) {
     logWorkerSpawnDiagnostic(
       `worker start delivery begin session=${sessionName2} pane=${paneId} worker=${config.workerName} cmdSha=${fingerprint} cmdBytes=${commandBytes} transport=${transportKind}`
     );
-    if (isHerdrPaneId(paneId)) {
+    if (isHerdrPaneId2(paneId)) {
       await herdrRunPaneCommand(paneId, startCmd);
       await requireAcknowledgement();
       logWorkerSpawnDiagnostic(
@@ -12730,7 +12775,7 @@ async function capturePaneObservation(paneId, opts = {}) {
     if (isCmuxSurfaceTarget(paneId)) {
       return { ok: true, captured: await cmuxCaptureSurface(paneId) };
     }
-    if (isHerdrPaneId(paneId)) {
+    if (isHerdrPaneId2(paneId)) {
       try {
         return { ok: true, captured: await captureHerdrWorkerPane(paneId) };
       } catch (error) {
@@ -12787,7 +12832,7 @@ async function captureOwnedTeamPane(ownership, options = {}) {
   });
 }
 async function sendTeamPaneKey(paneId, key, tmuxServerIdentity) {
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     await herdrSendKey(
       paneId,
       key === "C-c" ? "ctrl+c" : key
@@ -13058,7 +13103,7 @@ function paneTailContainsLiteralLine(captured, text) {
   return normalizeTmuxCapture(captured).includes(normalizeTmuxCapture(text));
 }
 async function paneCopyModeObservation(paneId, tmuxServerIdentity) {
-  if (isHerdrPaneId(paneId)) return false;
+  if (isHerdrPaneId2(paneId)) return false;
   if (isCmuxSurfaceTarget(paneId)) return false;
   if (!tmuxServerIdentity) return null;
   if (!isValidTmuxServerIdentity(tmuxServerIdentity) || await observeTmuxServerIdentity(tmuxServerIdentity) !== "matching")
@@ -13090,7 +13135,7 @@ async function paneInCopyMode(paneId) {
   return await paneCopyModeObservation(paneId) ?? false;
 }
 async function sendLiteralPaneText(paneId, text, tmuxServerIdentity) {
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     await herdrSendPrompt(paneId, text);
     return;
   }
@@ -13149,6 +13194,8 @@ async function waitForStartupPaneReady(context, opts = {}) {
     if (selector) {
       if (selector === "codex_directory")
         return { ok: false, reason: "codex_workspace_untrusted" };
+      if (selector === "codex_resume_picker")
+        return { ok: false, reason: "codex_resume_picker_active" };
       if (selector === "cursor_workspace_trust") {
         return { ok: false, reason: "cursor_workspace_untrusted" };
       }
@@ -13234,6 +13281,7 @@ async function startupPaneSubmitBlockReason(context, attemptAlreadyFenced) {
     context.provider
   );
   if (selector === "codex_directory") return "codex_workspace_untrusted";
+  if (selector === "codex_resume_picker") return "codex_resume_picker_active";
   if (selector === "cursor_workspace_trust")
     return "cursor_workspace_untrusted";
   if (selector) return "selector_persistent";
@@ -13377,7 +13425,7 @@ async function sendToWorker(_sessionName, paneId, message, tmuxServerIdentity) {
     );
     return false;
   }
-  if (!isCmuxSurfaceTarget(paneId) && !isHerdrPaneId(paneId) && !tmuxServerIdentity)
+  if (!isCmuxSurfaceTarget(paneId) && !isHerdrPaneId2(paneId) && !tmuxServerIdentity)
     return false;
   if (tmuxServerIdentity) {
     return guardedSendLiteralAndEnter(paneId, message, tmuxServerIdentity);
@@ -13413,7 +13461,7 @@ async function sendToWorker(_sessionName, paneId, message, tmuxServerIdentity) {
     } else if (trustPromptKind) {
       return false;
     }
-    if (isHerdrPaneId(paneId)) {
+    if (isHerdrPaneId2(paneId)) {
       await herdrSendPrompt(paneId, message);
       return true;
     } else if (isCmuxSurfaceTarget(paneId)) {
@@ -13490,7 +13538,7 @@ async function sendToWorker(_sessionName, paneId, message, tmuxServerIdentity) {
         if (!retryInputObservation.ok || !retryInputObservation.captured.trim() || paneHasTrustPrompt(retryInputObservation.captured))
           return false;
         await cmuxSendSurface(paneId, message);
-      } else if (isHerdrPaneId(paneId)) {
+      } else if (isHerdrPaneId2(paneId)) {
         await herdrSendPrompt(paneId, message);
       } else {
         return false;
@@ -13533,7 +13581,7 @@ async function sendToWorker(_sessionName, paneId, message, tmuxServerIdentity) {
 }
 async function injectToLeaderPane(sessionName2, leaderPaneId, message, tmuxServerIdentity) {
   const prefixed = `[OMC_TMUX_INJECT] ${message}`.slice(0, 200);
-  if (!isCmuxSurfaceTarget(leaderPaneId) && !isHerdrPaneId(leaderPaneId) && !tmuxServerIdentity) return false;
+  if (!isCmuxSurfaceTarget(leaderPaneId) && !isHerdrPaneId2(leaderPaneId) && !tmuxServerIdentity) return false;
   if (tmuxServerIdentity) {
     return guardedSendLiteralAndEnter(
       leaderPaneId,
@@ -13549,7 +13597,7 @@ async function injectToLeaderPane(sessionName2, leaderPaneId, message, tmuxServe
     if (paneHasActiveTask(captured)) {
       if (isCmuxSurfaceTarget(leaderPaneId)) {
         await cmuxSendSurfaceKey(leaderPaneId, "C-c");
-      } else if (isHerdrPaneId(leaderPaneId)) {
+      } else if (isHerdrPaneId2(leaderPaneId)) {
         await herdrSendKey(leaderPaneId, "ctrl+c");
       } else {
         return false;
@@ -13568,7 +13616,7 @@ function isTmuxPaneNotFoundError(error) {
   );
 }
 async function getWorkerLiveness(paneId) {
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     try {
       return await isHerdrWorkerAlive(paneId) ? "alive" : "dead";
     } catch {
@@ -13982,7 +14030,7 @@ async function killTeamSession(sessionName2, workerPaneIds, leaderPaneId, option
   if (result.outcome === "executed") return true;
   return await observeTmuxServerIdentity(identity) === "dead";
 }
-var import_fs11, import_crypto5, import_child_process5, import_util7, import_path16, import_os4, sleep3, execFileAsync4, TMUX_SESSION_PREFIX, TMUX_LIVENESS_SERVER_RECHECK_ATTEMPTS, TMUX_LIVENESS_SERVER_RECHECK_DELAY_MS, CMUX_MEMBERSHIP_RETRY_ATTEMPTS, CMUX_MEMBERSHIP_RETRY_INTERVAL_MS, defaultTmuxServerIdentityDependencies, guardMarkerCounter, TMUX_MAILBOX_PANE_ID, TMUX_MAILBOX_TARGET, defaultMailboxTargetOwnershipDependencies, defaultDirectMailboxEffectDependencies, TeamSessionCreationError, SUPPORTED_POSIX_SHELLS, ZSH_CANDIDATES, BASH_CANDIDATES, DECIMAL_INTEGER_TEXT3, DANGEROUS_LAUNCH_BINARY_CHARS, CLAUDE_TRUST_DOWN_RESEND_MS;
+var import_fs11, import_crypto5, import_child_process5, import_util7, import_path16, import_os4, sleep3, execFileAsync4, TMUX_SESSION_PREFIX, TMUX_LIVENESS_SERVER_RECHECK_ATTEMPTS, TMUX_LIVENESS_SERVER_RECHECK_DELAY_MS, CMUX_MEMBERSHIP_RETRY_ATTEMPTS, CMUX_MEMBERSHIP_RETRY_INTERVAL_MS, defaultTmuxServerIdentityDependencies, guardMarkerCounter, isHerdrPaneId2, TMUX_MAILBOX_PANE_ID, TMUX_MAILBOX_TARGET, defaultMailboxTargetOwnershipDependencies, defaultDirectMailboxEffectDependencies, TeamSessionCreationError, SUPPORTED_POSIX_SHELLS, ZSH_CANDIDATES, BASH_CANDIDATES, DECIMAL_INTEGER_TEXT3, DANGEROUS_LAUNCH_BINARY_CHARS, CLAUDE_TRUST_DOWN_RESEND_MS;
 var init_tmux_session = __esm({
   "src/team/tmux-session.ts"() {
     "use strict";
@@ -14003,6 +14051,7 @@ var init_tmux_session = __esm({
     init_pane_readiness();
     init_worker_launch_ack();
     init_runtime_owner_client();
+    init_pane_id();
     init_pane_tree_read();
     sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
     execFileAsync4 = (0, import_util7.promisify)(import_child_process5.execFile);
@@ -14020,6 +14069,7 @@ var init_tmux_session = __esm({
       })
     };
     guardMarkerCounter = 0;
+    isHerdrPaneId2 = isHerdrPaneId;
     TMUX_MAILBOX_PANE_ID = /^%\d+$/;
     TMUX_MAILBOX_TARGET = /^[^\s:]+(?::[^\s:]+)?$/;
     defaultMailboxTargetOwnershipDependencies = {
@@ -14077,7 +14127,7 @@ __export(tmux_exports, {
 });
 function getCurrentHerdrPaneId(env = process.env) {
   const paneId = env.HERDR_PANE_ID?.trim();
-  return paneId && isHerdrPaneId(paneId) ? paneId : null;
+  return paneId && isHerdrPaneId2(paneId) ? paneId : null;
 }
 function herdrSessionMarker(paneId) {
   try {
@@ -15190,7 +15240,7 @@ function capturePaneContentStrict(paneId, lines, socket, server) {
   if (!isTmuxAvailable()) {
     return null;
   }
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     return null;
   }
   if (!isValidPaneId2(paneId)) {
@@ -15312,7 +15362,7 @@ function sendResumeSequence(paneId) {
   if (!isTmuxAvailable()) {
     return false;
   }
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     return false;
   }
   if (!isValidPaneId2(paneId)) {
@@ -15339,7 +15389,7 @@ function sendToPaneOutcome(paneId, text, pressEnter = true, socket, server) {
   if (!isTmuxAvailable()) {
     return "not_attempted";
   }
-  if (isHerdrPaneId(paneId)) {
+  if (isHerdrPaneId2(paneId)) {
     return "not_attempted";
   }
   if (!isValidPaneId2(paneId)) {
@@ -15440,7 +15490,7 @@ async function revalidateBlockedHerdrPanes(trackedPanes, lines = 15) {
   const liveIds = new Set(agents.map((agent) => agent.pane_id));
   const resumable = [];
   for (const tracked of trackedPanes) {
-    if (!isHerdrPaneId(tracked.id)) continue;
+    if (!isHerdrPaneId2(tracked.id)) continue;
     if (!liveIds.has(tracked.id)) continue;
     let content;
     try {
@@ -15461,7 +15511,7 @@ async function revalidateBlockedHerdrPanes(trackedPanes, lines = 15) {
   return resumable;
 }
 async function sendHerdrResumeSequence(paneId) {
-  if (!isHerdrPaneId(paneId)) {
+  if (!isHerdrPaneId2(paneId)) {
     console.error(`[TmuxDetector] Not a herdr pane ID: ${paneId}`);
     return false;
   }
@@ -16268,10 +16318,10 @@ async function notify(event, data) {
     };
     if (shouldIncludeTmuxTail(verbosity) && payload.tmuxPaneId && (event === "session-idle" || event === "session-end" || event === "session-stop")) {
       try {
-        const { isHerdrPaneId: isHerdrPaneId2 } = await Promise.resolve().then(() => (init_tmux_session(), tmux_session_exports));
+        const { isHerdrPaneId: isHerdrPaneId3 } = await Promise.resolve().then(() => (init_tmux_session(), tmux_session_exports));
         const tailLines = getTmuxTailLines(config);
         let rawTail;
-        if (isHerdrPaneId2(payload.tmuxPaneId)) {
+        if (isHerdrPaneId3(payload.tmuxPaneId)) {
           const { captureHerdrWorkerPane: captureHerdrWorkerPane2 } = await Promise.resolve().then(() => (init_herdr_session(), herdr_session_exports));
           try {
             rawTail = await captureHerdrWorkerPane2(payload.tmuxPaneId, tailLines);

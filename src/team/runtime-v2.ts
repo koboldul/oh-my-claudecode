@@ -93,16 +93,14 @@ import { isCanonicalWorkerName, TASK_ID_SAFE_PATTERN } from "./contracts.js";
 import type { CliAgentType } from "./model-contract.js";
 import {
   buildValidatedWorkerLaunchDescriptor,
-  clearResolvedPathCache,
   validateWorkerLaunchDescriptor,
-  resolveValidatedBinaryPath,
   getWorkerEnv as getModelWorkerEnv,
   isPromptModeAgent,
   getPromptModeArgs,
   resolveDefaultWorkerModel,
   resolveExternalModelsDefaults,
-  assertHeadlessSupported,
 } from "./model-contract.js";
+import { resolvePreflightBinaryPath } from "./cli-detection.js";
 import {
   createTeamSession,
   spawnOwnedWorkerInPane,
@@ -1130,12 +1128,6 @@ function sanitizeTeamName(name: string): string {
       `Invalid team name: "${name}" produces empty slug after sanitization`,
     );
   return sanitized;
-}
-
-function resolvePreflightBinaryPath(agentType: CliAgentType): { path: string } {
-  assertHeadlessSupported(agentType);
-  clearResolvedPathCache();
-  return { path: resolveValidatedBinaryPath(agentType) };
 }
 
 // ---------------------------------------------------------------------------
@@ -7425,7 +7417,11 @@ export async function startTeamV2(
         // when autoMerge is on, so worker branches exist). A single failed
         // registration makes the auto-merge contract unsafe, so fail loudly.
         for (const w of workersInfo) {
-          await orchestrator.registerWorker(w.name);
+          const worktree = workerWorktrees.get(w.name);
+          await orchestrator.registerWorker(
+            w.name,
+            worktree?.created ? worktree.baseCommit : undefined,
+          );
         }
       } catch (orchErr) {
         await stopTeamCadence(sanitized);

@@ -2038,11 +2038,8 @@ function resolveStateRoot(directory) {
  * Otherwise returns the legacy (global) path.
  */
 function resolveFile(mode, directory, sessionId) {
-    const baseDir = resolveStateRoot(directory);
-    if (sessionId) {
-        return resolveSessionStatePaths(mode, sessionId, baseDir).sessionScoped;
-    }
-    return resolveStatePath(mode, baseDir);
+    const paths = resolveSessionStatePaths(mode, sessionId, resolveStateRoot(directory));
+    return paths.sessionScoped || paths.legacy;
 }
 function getLegacyStateCandidates(mode, directory) {
     const baseDir = resolveStateRoot(directory);
@@ -2303,12 +2300,13 @@ export function writeModeStateIfAbsent(mode, state, directory, sessionId) {
  *
  * Strips the `_meta` envelope so callers get the original state shape.
  * Handles files written before _meta was introduced (no-op strip).
+ * Callers can report read or parse errors via onReadError. Missing files are silent.
  *
  * @returns The parsed state (without _meta) or null if not found / unreadable.
  */
-export function readModeState(mode, directory, sessionId) {
+export function readModeState(mode, directory, sessionId, onReadError) {
     const filePath = resolveFile(mode, directory, sessionId);
-    if (!existsSync(filePath)) {
+    if (!onReadError && !existsSync(filePath)) {
         return null;
     }
     try {
@@ -2324,7 +2322,10 @@ export function readModeState(mode, directory, sessionId) {
         }
         return parsed;
     }
-    catch {
+    catch (error) {
+        if (onReadError && error.code !== 'ENOENT') {
+            onReadError(error);
+        }
         return null;
     }
 }

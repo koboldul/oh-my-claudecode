@@ -6,6 +6,7 @@ import { type ProcessIdentityObservation } from "./team-owner-epoch.js";
 import { detectPaneTrustPromptKind, paneHasActiveTask, paneHasTrustPrompt, paneLooksReady, type PaneTrustPromptKind } from "./pane-readiness.js";
 export { detectPaneTrustPromptKind, paneHasActiveTask, paneHasTrustPrompt, paneLooksReady, type PaneTrustPromptKind, };
 import { type WorkerLaunchAttempt, type WorkerLaunchContext } from "./worker-launch-ack.js";
+import { isHerdrPaneId as _isHerdrPaneId } from "./pane-id.js";
 export type TmuxServerIdentityObservation = "matching" | "dead" | "unknown";
 export interface TmuxServerIdentityDependencies {
     tmuxQuery?: (args: string[], options?: {
@@ -116,7 +117,7 @@ export type TeamPaneProvider = "tmux" | "cmux" | "herdr";
  */
 export declare function resolveTeamMultiplexer(explicit?: "tmux" | "herdr", env?: NodeJS.ProcessEnv): "tmux" | "herdr";
 /** Herdr pane ids look like `wN:pM` (workspace-qualified, never `%N`). */
-export declare function isHerdrPaneId(value: string | undefined): boolean;
+export declare const isHerdrPaneId: typeof _isHerdrPaneId;
 /** Herdr team sessions are persisted as `herdr:<workspace_id>`. */
 export declare function isHerdrSessionTarget(value: string | undefined | null): boolean;
 /**
@@ -467,7 +468,7 @@ export type StartupPaneReadyResult = {
     ok: true;
 } | {
     ok: false;
-    reason: "attempt_inactive" | "ownership_mismatch" | "copy_mode" | "copy_mode_unknown" | "capture_failed" | "selector_unsupported" | "selector_persistent" | "cursor_workspace_untrusted" | "codex_workspace_untrusted" | "claude_bypass_permissions_consent_required" | "claude_onboarding_required" | "pane_busy" | "provider_exited" | "readiness_timeout";
+    reason: "attempt_inactive" | "ownership_mismatch" | "copy_mode" | "copy_mode_unknown" | "capture_failed" | "selector_unsupported" | "selector_persistent" | "cursor_workspace_untrusted" | "codex_workspace_untrusted" | "codex_resume_picker_active" | "claude_bypass_permissions_consent_required" | "claude_onboarding_required" | "pane_busy" | "provider_exited" | "readiness_timeout";
 };
 export declare function startupProviderExited(context: StartupPaneContext): Promise<boolean>;
 export declare function waitForStartupPaneReady(context: StartupPaneContext, opts?: WaitForPaneReadyOptions): Promise<StartupPaneReadyResult>;

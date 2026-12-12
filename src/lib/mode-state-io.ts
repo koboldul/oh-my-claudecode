@@ -1965,11 +1965,8 @@ function resolveStateRoot(directory?: string): string {
  * Otherwise returns the legacy (global) path.
  */
 function resolveFile(mode: string, directory?: string, sessionId?: string): string {
-  const baseDir = resolveStateRoot(directory);
-  if (sessionId) {
-    return resolveSessionStatePaths(mode, sessionId, baseDir).sessionScoped;
-  }
-  return resolveStatePath(mode, baseDir);
+  const paths = resolveSessionStatePaths(mode, sessionId, resolveStateRoot(directory));
+  return paths.sessionScoped || paths.legacy;
 }
 
 function getLegacyStateCandidates(mode: string, directory?: string): string[] {
@@ -2290,6 +2287,7 @@ export function writeModeStateIfAbsent(
  *
  * Strips the `_meta` envelope so callers get the original state shape.
  * Handles files written before _meta was introduced (no-op strip).
+ * Callers can report read or parse errors via onReadError. Missing files are silent.
  *
  * @returns The parsed state (without _meta) or null if not found / unreadable.
  */
@@ -2297,9 +2295,10 @@ export function readModeState<T = Record<string, unknown>>(
   mode: string,
   directory?: string,
   sessionId?: string,
+  onReadError?: (error: unknown) => void,
 ): T | null {
   const filePath = resolveFile(mode, directory, sessionId);
-  if (!existsSync(filePath)) {
+  if (!onReadError && !existsSync(filePath)) {
     return null;
   }
   try {
@@ -2314,7 +2313,10 @@ export function readModeState<T = Record<string, unknown>>(
       return rest as T;
     }
     return parsed as T;
-  } catch {
+  } catch (error) {
+    if (onReadError && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      onReadError(error);
+    }
     return null;
   }
 }

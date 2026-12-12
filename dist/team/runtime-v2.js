@@ -29,7 +29,8 @@ import { inferPhase } from "./phase-controller.js";
 import { ABSOLUTE_MAX_WORKERS, isValidTeamInstanceId, isValidTmuxServerIdentity, } from "./types.js";
 import { validateTeamName } from "./team-name.js";
 import { isCanonicalWorkerName, TASK_ID_SAFE_PATTERN } from "./contracts.js";
-import { buildValidatedWorkerLaunchDescriptor, clearResolvedPathCache, validateWorkerLaunchDescriptor, resolveValidatedBinaryPath, getWorkerEnv as getModelWorkerEnv, isPromptModeAgent, getPromptModeArgs, resolveDefaultWorkerModel, resolveExternalModelsDefaults, assertHeadlessSupported, } from "./model-contract.js";
+import { buildValidatedWorkerLaunchDescriptor, validateWorkerLaunchDescriptor, getWorkerEnv as getModelWorkerEnv, isPromptModeAgent, getPromptModeArgs, resolveDefaultWorkerModel, resolveExternalModelsDefaults, } from "./model-contract.js";
+import { resolvePreflightBinaryPath } from "./cli-detection.js";
 import { createTeamSession, spawnOwnedWorkerInPane, deliverStartupInbox, waitForStartupPaneReady, probeStartupPaneActivity, startupProviderExited, retryStartupInboxSubmit, proveWorkerPaneOwnership, adoptWorkerPaneOwnership, getOwnedWorkerLiveness, captureOwnedTeamPane, workerPaneBelongsToOwnedProviderTarget, observeTmuxServerIdentity, killOwnedWorkerPane, capturePaneProcessTree, terminatePaneProcessTree, verifyTeamTargetOwnership, observeTeamSessionTargetPresence, redactBoundedDiagnostic, killTeamSession, applyMainVerticalLayout, splitTeamWorkerPaneWithEvidence, TeamSessionCreationError, isHerdrSessionTarget, providerForTeamTarget, } from "./tmux-session.js";
 import { capturePaneProcessTreeOfWorkerPane, readFencedPaneTree, revivePaneTrees, serializePaneTree, uniquePaneTrees, } from "./pane-tree-read.js";
 import { resolveStartupReadyTimeoutMs } from "./ready-timeout.js";
@@ -596,11 +597,6 @@ function sanitizeTeamName(name) {
     if (!sanitized)
         throw new Error(`Invalid team name: "${name}" produces empty slug after sanitization`);
     return sanitized;
-}
-function resolvePreflightBinaryPath(agentType) {
-    assertHeadlessSupported(agentType);
-    clearResolvedPathCache();
-    return { path: resolveValidatedBinaryPath(agentType) };
 }
 // ---------------------------------------------------------------------------
 // Helper: retain the original pane ownership binding
@@ -4959,7 +4955,8 @@ export async function startTeamV2(config) {
                 // when autoMerge is on, so worker branches exist). A single failed
                 // registration makes the auto-merge contract unsafe, so fail loudly.
                 for (const w of workersInfo) {
-                    await orchestrator.registerWorker(w.name);
+                    const worktree = workerWorktrees.get(w.name);
+                    await orchestrator.registerWorker(w.name, worktree?.created ? worktree.baseCommit : undefined);
                 }
             }
             catch (orchErr) {
