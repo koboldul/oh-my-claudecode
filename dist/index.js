@@ -173,6 +173,10 @@ export function createOmcSession(options) {
         shouldRunInBackground: (command) => shouldRunInBackgroundFn(command, backgroundTaskManager.getRunningCount(), backgroundTaskManager.getMaxTasks())
     };
 }
+/** Promise-based counterpart with the same ready in-process server. */
+export async function createOmcSessionAsync(options) {
+    return createOmcSession(options);
+}
 /**
  * Quick helper to process a prompt with OMC enhancements
  */

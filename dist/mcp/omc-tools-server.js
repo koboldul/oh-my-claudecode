@@ -61,6 +61,10 @@ export const omcToolsServer = createSdkMcpServer({
     version: "1.0.0",
     tools: sdkTools
 });
+/** Async callers share the same eagerly constructed ESM singleton. */
+export async function getOmcToolsServer() {
+    return omcToolsServer;
+}
 /**
  * Tool names in MCP format for allowedTools configuration.
  * Only includes tools that are enabled (not disabled via OMC_DISABLE_TOOLS).

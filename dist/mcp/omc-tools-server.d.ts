@@ -13,6 +13,8 @@ export { DISABLE_TOOLS_GROUP_MAP, parseDisabledGroups } from "./disable-tools.js
  * Tools in disabled groups (via OMC_DISABLE_TOOLS) are excluded at startup.
  */
 export declare const omcToolsServer: import("@anthropic-ai/claude-agent-sdk").McpSdkServerConfigWithInstance;
+/** Async callers share the same eagerly constructed ESM singleton. */
+export declare function getOmcToolsServer(): Promise<import("@anthropic-ai/claude-agent-sdk").McpSdkServerConfigWithInstance>;
 /**
  * Tool names in MCP format for allowedTools configuration.
  * Only includes tools that are enabled (not disabled via OMC_DISABLE_TOOLS).

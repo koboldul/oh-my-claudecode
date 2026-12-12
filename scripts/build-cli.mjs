@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import * as esbuild from 'esbuild';
 import { mkdir } from 'fs/promises';
+import console from 'node:console';
+import process from 'node:process';
 
 const watchMode = process.argv.includes('--watch');
 const outfile = 'bridge/cli.cjs';
@@ -12,6 +14,8 @@ const sharedExternal = [
   'child_process', 'assert', 'module', 'net', 'tls',
   'dns', 'readline', 'tty', 'worker_threads',
   '@ast-grep/napi', 'better-sqlite3',
+  // Avoid bundling the Agent SDK and its vulnerable fast-uri in the CLI bundle.
+  '@anthropic-ai/claude-agent-sdk',
 ];
 
 const cliConfig = {
@@ -23,6 +27,18 @@ const cliConfig = {
   format: 'cjs',
   mainFields: ['module', 'main'],
   outfile,
+  // Keep the session factory in the published ESM library. Bundling it here
+  // would turn its static SDK import into require(esm) on older Node versions.
+  plugins: [{
+    name: 'external-session-entry',
+    setup(build) {
+      build.onResolve({ filter: /^\.\.\/index\.js$/ }, ({ importer, kind }) => {
+        if (kind === 'dynamic-import' && /[/\\]src[/\\]cli[/\\]index\.ts$/.test(importer)) {
+          return { path: '../dist/index.js', external: true };
+        }
+      });
+    },
+  }],
   // Inject import.meta.url polyfill for CJS format
   banner: {
     js: 'const importMetaUrl = require("url").pathToFileURL(__filename);',

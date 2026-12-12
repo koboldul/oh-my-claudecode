@@ -114,6 +114,8 @@ export interface OmcSession {
  * ```
  */
 export declare function createOmcSession(options?: OmcOptions): OmcSession;
+/** Promise-based counterpart with the same ready in-process server. */
+export declare function createOmcSessionAsync(options?: OmcOptions): Promise<OmcSession>;
 /**
  * Quick helper to process a prompt with OMC enhancements
  */

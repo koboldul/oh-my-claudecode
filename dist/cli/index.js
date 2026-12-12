@@ -17,7 +17,6 @@ import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { getClaudeConfigDir } from '../utils/config-dir.js';
 import { OMC_PLUGIN_ROOT_ENV } from '../lib/env-vars.js';
 import { loadConfig, getConfigPaths, } from '../config/loader.js';
-import { createOmcSession } from '../index.js';
 import { checkForUpdates, performUpdate, formatUpdateNotification, getInstalledVersion, reconcileUpdateRuntime, CONFIG_FILE, } from '../features/auto-update.js';
 import { install as installOmc, isInstalled, hasEnabledOmcPlugin, hasPluginProvidedSkillFiles, getInstallInfo } from '../installer/index.js';
 import { DEFAULT_POLL_INTERVAL_SECONDS } from '../features/rate-limit-wait/types.js';
@@ -624,7 +623,8 @@ program
 Examples:
   $ omc info                     Show agents, features, and MCP servers`)
     .action(async () => {
-    const session = createOmcSession();
+    const { createOmcSessionAsync } = await import('../index.js');
+    const session = await createOmcSessionAsync();
     console.log(chalk.blue.bold('\nOh-My-ClaudeCode System Information\n'));
     console.log(chalk.gray('━'.repeat(50)));
     console.log(chalk.blue('\nAvailable Agents:'));
@@ -664,7 +664,8 @@ Examples:
   $ omc test-prompt "analyze this code"     See how magic keywords are detected
   $ omc test-prompt "analyze this code"     Test prompt enhancement`)
     .action(async (prompt) => {
-    const session = createOmcSession();
+    const { createOmcSessionAsync } = await import('../index.js');
+    const session = await createOmcSessionAsync();
     console.log(chalk.blue('Original prompt:'));
     console.log(chalk.gray(prompt));
     const keywords = session.detectKeywords(prompt);
