@@ -157,6 +157,7 @@ const PROTOCOL_STDIO_SETTLE_MS = 150;
 const HOST_DELIVERY_ACK_ENV = 'OMC_RUNNER_HOST_DELIVERY_ACK';
 const HOST_PROCESS_IDENTITY_ENV = 'OMC_RUNNER_PROCESS_IDENTITY';
 const HOST_DELIVERY_DEADLINE_ENV = 'OMC_RUNNER_HOST_DELIVERY_DEADLINE_AT';
+const RUNNER_DEADLINE_ENV = 'OMC_RUNNER_DEADLINE_AT';
 const HOST_DELIVERY_PROTOCOL = 'omc-host-delivery-v1';
 const HOST_DELIVERY_REQUEST = 'stdout-request';
 const HOST_DELIVERY_RESULT = 'stdout-result';
@@ -165,6 +166,8 @@ const HOST_DELIVERY_PROCESS = 'process-spawn';
 const HOST_PROCESS_IDENTITY_REQUEST = 'process-identity-request';
 const HOST_PROCESS_IDENTITY_RESULT = 'process-identity-result';
 const HOST_DELIVERY_SCRIPT = 'post-tool-rules-injector.mjs';
+const COPILOT_POST_TOOL_SCRIPT = 'copilot-post-tool.mjs';
+const COPILOT_POST_TOOL_FALLBACK_TIMEOUT_MS = 5000;
 const HOST_DELIVERY_CHUNK_BYTES = 16 * 1024;
 const HOST_DELIVERY_MAX_BYTES = 16 * 1024 * 1024;
 const TEST_FORCE_GENERIC_ENV = 'OMC_RUNNER_TEST_FORCE_GENERIC';
@@ -237,6 +240,7 @@ const TRUSTED_WORKER_HOOKS = new Map([
   ['project-memory-posttool.mjs', { event: 'PostToolUse' }],
   ['post-tool-rules-injector.mjs', { event: 'PostToolUse' }],
   ['post-tool-directory-context-injector.mjs', { event: 'PostToolUse' }],
+  [COPILOT_POST_TOOL_SCRIPT, { event: 'PostToolUse' }],
 ]);
 
 function resolveTrustedWorkerTimeoutMs(targetPath, manifestHook) {
@@ -315,12 +319,11 @@ function forceTrustedWorkerGenericForTest() {
 
 function resolveHookTimeoutMsFromRoot(pluginRoot, targetPath, extraArgs) {
   const hooksJsonPath = join(pluginRoot, 'hooks', 'hooks.json');
-  if (!existsSync(hooksJsonPath)) return null;
+  const scriptName = basename(targetPath);
+  const scriptPattern = new RegExp(`[/\\\\]scripts[/\\\\]${escapeRegex(scriptName)}(?:\\s|$)`);
 
   try {
     const hooksJson = JSON.parse(readFileSync(hooksJsonPath, 'utf-8'));
-    const scriptName = basename(targetPath);
-    const scriptPattern = new RegExp(`[/\\\\]scripts[/\\\\]${escapeRegex(scriptName)}(?:\\s|$)`);
     const argNeedles = extraArgs.filter(arg => typeof arg === 'string' && arg.length > 0);
 
     for (const { event, entry } of flattenHookEntries(hooksJson?.hooks)) {
@@ -341,7 +344,35 @@ function resolveHookTimeoutMsFromRoot(pluginRoot, targetPath, extraArgs) {
       }
     }
   } catch {
-    return null;
+    // The Copilot-only post-tool entry is declared in the native manifest.
+  }
+
+  if (scriptName === COPILOT_POST_TOOL_SCRIPT && extraArgs.length === 0) {
+    try {
+      const copilotManifest = JSON.parse(readFileSync(
+        join(pluginRoot, 'hooks', 'copilot-hooks.json'),
+        'utf-8',
+      ));
+      const entries = copilotManifest?.hooks?.postToolUse;
+      const exactTarget = new RegExp(
+        `[/\\\\]scripts[/\\\\]${escapeRegex(scriptName)}["']?\\s*$`,
+      );
+      for (const hook of Array.isArray(entries) ? entries : []) {
+        const timeoutMs = Math.floor(Number(hook?.timeout) * 1000);
+        if (
+          hook?.type === 'command'
+          && typeof hook.command === 'string'
+          && exactTarget.test(hook.command)
+          && Number.isSafeInteger(timeoutMs)
+          && timeoutMs > 0
+          && timeoutMs <= MAX_DECLARED_GENERIC_TIMEOUT_MS
+        ) {
+          return { event: 'PostToolUse', timeoutMs, async: false };
+        }
+      }
+    } catch {
+      // An absent or invalid native manifest cannot confer worker eligibility.
+    }
   }
 
   return null;
@@ -393,6 +424,7 @@ function resolveChildEnv(
   delete childEnv[HOST_DELIVERY_ACK_ENV];
   delete childEnv[HOST_PROCESS_IDENTITY_ENV];
   delete childEnv[HOST_DELIVERY_DEADLINE_ENV];
+  delete childEnv[RUNNER_DEADLINE_ENV];
 
   if (!originalPluginRoot && inferredPluginRoot) {
     childEnv.CLAUDE_PLUGIN_ROOT = inferredPluginRoot;
@@ -422,6 +454,14 @@ function resolveChildEnv(
       childEnv[HOST_DELIVERY_DEADLINE_ENV] =
         String(hostDeliveryDeadlineAt);
     }
+  }
+  if (
+    (basename(targetPath) === 'project-memory-posttool.mjs'
+      || basename(targetPath) === COPILOT_POST_TOOL_SCRIPT)
+    && Number.isSafeInteger(hostDeliveryDeadlineAt)
+    && hostDeliveryDeadlineAt > 0
+  ) {
+    childEnv[RUNNER_DEADLINE_ENV] = String(hostDeliveryDeadlineAt);
   }
 
   return childEnv;
@@ -2557,7 +2597,8 @@ async function main() {
   const workerManifestHook = resolveWorkerTarget(resolution, extraArgs);
   const hostDeliveryAck = Boolean(
     workerManifestHook
-    && basename(resolution.targetPath) === HOST_DELIVERY_SCRIPT
+    && (basename(resolution.targetPath) === HOST_DELIVERY_SCRIPT
+      || basename(resolution.targetPath) === COPILOT_POST_TOOL_SCRIPT)
   );
   const processIdentity = resolveIdentityCapability(resolution, extraArgs);
   const forceGeneric = Boolean(
@@ -2602,7 +2643,11 @@ async function main() {
   }
 
   const manifestHook = workerManifestHook
-    || resolveHookTimeoutMs(resolution.targetPath, extraArgs);
+    || resolveHookTimeoutMs(resolution.targetPath, extraArgs)
+    || (basename(resolution.targetPath) === COPILOT_POST_TOOL_SCRIPT
+      && extraArgs.length === 0
+      ? { event: 'PostToolUse', timeoutMs: COPILOT_POST_TOOL_FALLBACK_TIMEOUT_MS }
+      : null);
   const timeoutMs = resolveGenericTimeoutMs(manifestHook);
   if (process.env.OMC_HOOK_TIMING === '1') startHookTiming(resolution.targetPath, extraArgs);
   return runGenericChild(

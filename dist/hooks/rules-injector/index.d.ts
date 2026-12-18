@@ -24,11 +24,11 @@ export declare function createRulesInjectorHook(workingDirectory: string): {
     /**
      * Stage matching rules without marking them as delivered.
      */
-    planToolExecution: (toolName: string, filePath: string, sessionId: string) => RulesInjectionReservation;
+    planToolExecution: (toolName: string, filePath: string, sessionId: string, deadlineAt?: number) => RulesInjectionReservation;
     formatRuleForInjection: (rule: RuleToInject) => string;
     formatRulesForInjection: (rules: readonly RuleToInject[]) => string;
-    commitReservation: (sessionId: string, reservationId: string, rules: readonly PlannedRuleToInject[]) => void;
-    releaseReservation: (sessionId: string, reservationId: string) => void;
+    commitReservation: (sessionId: string, reservationId: string, rules: readonly PlannedRuleToInject[], deadlineAt?: number) => void;
+    releaseReservation: (sessionId: string, reservationId: string, deadlineAt?: number) => void;
     /**
      * Process a tool execution and inject rules if relevant.
      * Kept for direct callers that own delivery synchronously.

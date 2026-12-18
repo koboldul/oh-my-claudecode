@@ -134,23 +134,31 @@ export function createDirectoryReadmeInjectorHook(workingDirectory: string) {
    * Process a file path and return context file content to inject.
    * Finds both README.md and AGENTS.md files walking up the directory tree.
    */
-  function processFilePathForContextFiles(
+  function planFilePathForContextFiles(
     filePath: string,
-    sessionID: string
-  ): string {
+    sessionID: string,
+    excludedPaths?: ReadonlySet<string>,
+  ): {
+    context: string;
+    paths: string[];
+    sections: Array<{ path: string; context: string }>;
+    commit: (deliveredPaths?: readonly string[]) => void;
+  } {
     const resolved = resolveFilePath(filePath);
-    if (!resolved) return '';
+    if (!resolved) return { context: '', paths: [], sections: [], commit: () => {} };
 
     const dir = dirname(resolved);
     const cache = getSessionCache(sessionID);
     const contextPaths = findContextFilesUp(dir);
+    const plannedPaths: string[] = [];
+    const sections: Array<{ path: string; context: string }> = [];
 
     let output = '';
 
     for (const contextPath of contextPaths) {
       // Track by full file path to allow both README.md and AGENTS.md
       // from the same directory to be independently injected
-      if (cache.has(contextPath)) continue;
+      if (cache.has(contextPath) || excludedPaths?.has(contextPath)) continue;
 
       try {
         const content = readFileSync(contextPath, 'utf-8');
@@ -161,21 +169,45 @@ export function createDirectoryReadmeInjectorHook(workingDirectory: string) {
           : '';
 
         const label = getContextLabel(contextPath);
-        output += `\n\n[${label}: ${contextPath}]\n${result}${truncationNotice}`;
-        cache.add(contextPath);
+        const context = `\n\n[${label}: ${contextPath}]\n${result}${truncationNotice}`;
+        output += context;
+        plannedPaths.push(contextPath);
+        sections.push({ path: contextPath, context });
       } catch {
         // Skip files that can't be read
       }
     }
 
-    if (output) {
-      saveInjectedPaths(sessionID, cache);
-    }
+    return {
+      context: output,
+      paths: plannedPaths,
+      sections,
+      commit: (deliveredPaths = plannedPaths) => {
+        const committedPaths = plannedPaths.filter((path) => deliveredPaths.includes(path));
+        if (committedPaths.length === 0) return;
+        // Merge with any paths committed by other hook instances meanwhile.
+        for (const path of loadInjectedPaths(sessionID)) cache.add(path);
+        for (const path of committedPaths) cache.add(path);
+        saveInjectedPaths(sessionID, cache);
+      },
+    };
+  }
 
-    return output;
+  function planToolExecution(
+    toolName: string,
+    filePath: string,
+    sessionID: string,
+    excludedPaths?: ReadonlySet<string>,
+  ) {
+    if (!TRACKED_TOOLS.includes(toolName.toLowerCase())) {
+      return { context: '', paths: [], sections: [], commit: () => {} };
+    }
+    return planFilePathForContextFiles(filePath, sessionID, excludedPaths);
   }
 
   return {
+    planToolExecution,
+
     /**
      * Process a tool execution and inject READMEs if relevant.
      */
@@ -184,11 +216,9 @@ export function createDirectoryReadmeInjectorHook(workingDirectory: string) {
       filePath: string,
       sessionID: string
     ): string => {
-      if (!TRACKED_TOOLS.includes(toolName.toLowerCase())) {
-        return '';
-      }
-
-      return processFilePathForContextFiles(filePath, sessionID);
+      const planned = planToolExecution(toolName, filePath, sessionID);
+      planned.commit();
+      return planned.context;
     },
 
     /**

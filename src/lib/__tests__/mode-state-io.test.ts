@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'crypto';
-import { execFileSync, execSync, spawn } from 'child_process';
+import { execFileSync, execSync, spawn, spawnSync, type SpawnSyncReturns } from 'child_process';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, unlinkSync, utimesSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { tmpdir } from 'os';
+import { homedir, tmpdir } from 'os';
 
 import { emergencyMutateStateFileIf, recoverEmergencyStateFile, captureModeStateCleanup, findSessionOwnedStateCandidates, getStateMutationLockDiagnostic, writeModeState, readModeState, readModeStateWithMeta, clearModeStateFile, withStateFileMutationLock } from '../mode-state-io.js';
 import { atomicWriteJsonSync } from '../atomic-write.js';
-import { clearWorktreeCache, getOmcRoot, getProjectIdentifier } from '../worktree-paths.js';
+import { clearWorktreeCache, getProjectIdentifier } from '../worktree-paths.js';
 import { getProcessStartIdentitySync } from '../../platform/process-utils.js';
 import { pathToFileURL } from 'node:url';
 import { provisionStandaloneStateLockBridge } from '../../installer/index.js';
@@ -20,10 +20,48 @@ async function installedAtomicHelper() {
   return import(pathToFileURL(join(hooks, 'lib', 'atomic-write.mjs')).href);
 }
 
+function readHomeCaseChild(child: SpawnSyncReturns<string>): { written: boolean; state: unknown; root: string } {
+  const error = child.error as NodeJS.ErrnoException | undefined;
+  if (error || child.status !== 0 || child.signal || child.stderr) {
+    throw new Error(`HOME case child failed: ${JSON.stringify({
+      status: child.status,
+      signal: child.signal,
+      timedOut: error?.code === 'ETIMEDOUT',
+      error: error ? { message: error.message, code: error.code } : null,
+      stdout: child.stdout,
+      stderr: child.stderr,
+    })}`);
+  }
+  try {
+    return JSON.parse(child.stdout) as { written: boolean; state: unknown; root: string };
+  } catch (parseError) {
+    throw new Error(`HOME case child produced invalid JSON: ${String(parseError)}; stdout=${JSON.stringify(child.stdout)}`);
+  }
+}
+
 
 let tempDir: string;
-const previousHome = process.env.HOME;
-const previousUserProfile = process.env.USERPROFILE;
+let previousEnv: Array<readonly [string, string | undefined]>;
+const environmentOverrides = [
+  'HOME',
+  'USERPROFILE',
+  'NODE_ENV',
+  'OMC_STATE_DIR',
+  'OMC_DISABLE_MULTIREPO',
+  'OMC_TEST_CONDITIONAL_CLEAR_REPLACEMENT_PATH',
+  'OMC_TEST_CONDITIONAL_CLEAR_REPLACEMENT_BASE64',
+  'OMC_TEST_GENERATION_CLEAR_REPLACEMENT_PATH',
+  'OMC_TEST_GENERATION_CLEAR_REPLACEMENT_BASE64',
+  'OMC_TEST_FLOCK_AVAILABLE',
+  'OMC_TEST_EMERGENCY_CRASH_PHASE',
+  'OMC_TEST_EMERGENCY_REPLACEMENT_PATH',
+  'OMC_TEST_EMERGENCY_REPLACEMENT_BASE64',
+  'OMC_TEST_EMERGENCY_CAPTURE_REPLACEMENT_PATH',
+  'OMC_TEST_EMERGENCY_CAPTURE_REPLACEMENT_BASE64',
+  'OMC_TEST_EMERGENCY_RECOVERY_REPLACEMENT_PATH',
+  'OMC_TEST_EMERGENCY_RECOVERY_REPLACEMENT_BASE64',
+  'OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID',
+];
 
 function currentProcessStart(): string {
   const identity = getProcessStartIdentitySync(process.pid);
@@ -32,49 +70,74 @@ function currentProcessStart(): string {
 }
 describe('mode-state-io', () => {
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'mode-state-io-test-'));
-    process.env.HOME = tempDir;
-    process.env.USERPROFILE = tempDir;
+    previousEnv = environmentOverrides.map((name) => [name, process.env[name]] as const);
+    // Keep the worker's HOME alive while giving each non-Git case its own state root.
+    tempDir = mkdtempSync(join(homedir(), 'mode-state-io-test-'));
+    writeFileSync(join(tempDir, '.omc-workspace'), '');
+    delete process.env.OMC_DISABLE_MULTIREPO;
     clearWorktreeCache();
   });
 
   it('keeps a non-Git cwd in the non-git centralized namespace when HOME is Git-backed', () => {
+    unlinkSync(join(tempDir, '.omc-workspace'));
     const homeRepo = join(tempDir, 'home-repo');
     const nonGitCwd = join(tempDir, 'non-git-cwd');
     const centralized = join(tempDir, 'centralized-state');
     mkdirSync(homeRepo, { recursive: true });
     mkdirSync(nonGitCwd, { recursive: true });
     execFileSync('git', ['init'], { cwd: homeRepo, stdio: 'pipe' });
-    process.env.HOME = homeRepo;
-    process.env.USERPROFILE = homeRepo;
-    process.env.OMC_STATE_DIR = centralized;
-    clearWorktreeCache();
 
-    expect(writeModeState('ralph', { active: true }, nonGitCwd, 'home-git-session')).toBe(true);
-    expect(readModeState('ralph', nonGitCwd, 'home-git-session')).toMatchObject({ active: true });
-    expect(getOmcRoot(nonGitCwd)).toBe(join(centralized, 'non-git'));
+    // The child's cached identity database closes before this fixture is removed.
+    const script = `
+      import { writeModeState, readModeState } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src', 'lib', 'mode-state-io.ts')).href)};
+      import { getOmcRoot } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src', 'lib', 'worktree-paths.ts')).href)};
+      const cwd = process.argv[1];
+      const written = writeModeState('ralph', { active: true }, cwd, 'home-git-session');
+      const state = readModeState('ralph', cwd, 'home-git-session');
+      process.stdout.write(JSON.stringify({ written, state, root: getOmcRoot(cwd) }));
+    `;
+    const child = spawnSync(process.execPath, [
+      '--import', pathToFileURL(join(process.cwd(), 'node_modules', 'tsx', 'dist', 'loader.mjs')).href,
+      '--input-type=module', '--eval', script, nonGitCwd,
+    ], {
+      cwd: nonGitCwd,
+      env: { ...process.env, HOME: homeRepo, USERPROFILE: homeRepo, OMC_STATE_DIR: centralized },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    const result = readHomeCaseChild(child);
+
+    expect(result.written).toBe(true);
+    expect(result.state).toMatchObject({ active: true });
+    expect(result.root).toBe(join(centralized, 'non-git'));
     expect(existsSync(join(centralized, 'non-git', 'state', 'sessions', 'home-git-session', 'ralph-state.json'))).toBe(true);
   });
 
+  it('rejects an exit-zero HOME child with valid JSON and failure on stderr', () => {
+    const script = `
+      process.stdout.write(JSON.stringify({ written: true, state: { active: true }, root: 'fixture' }));
+      process.stderr.write('state publication failed');
+    `;
+    const child = spawnSync(process.execPath, ['--eval', script], { encoding: 'utf8', timeout: 30_000 });
+
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(child.signal).toBeNull();
+    expect(JSON.parse(child.stdout)).toEqual({ written: true, state: { active: true }, root: 'fixture' });
+    expect(child.stderr).toBe('state publication failed');
+    expect(() => readHomeCaseChild(child)).toThrow('state publication failed');
+  });
+
   afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
-    clearWorktreeCache();
-    delete process.env.OMC_STATE_DIR;
-    delete process.env.OMC_TEST_CONDITIONAL_CLEAR_REPLACEMENT_PATH;
-    delete process.env.OMC_TEST_CONDITIONAL_CLEAR_REPLACEMENT_BASE64;
-    delete process.env.OMC_TEST_GENERATION_CLEAR_REPLACEMENT_PATH;
-    delete process.env.OMC_TEST_GENERATION_CLEAR_REPLACEMENT_BASE64;
-    delete process.env.OMC_TEST_FLOCK_AVAILABLE;
-    delete process.env.OMC_TEST_EMERGENCY_CRASH_PHASE;
-    delete process.env.OMC_TEST_EMERGENCY_REPLACEMENT_PATH;
-    delete process.env.OMC_TEST_EMERGENCY_REPLACEMENT_BASE64;
-    delete process.env.OMC_TEST_EMERGENCY_CAPTURE_REPLACEMENT_PATH;
-    delete process.env.OMC_TEST_EMERGENCY_CAPTURE_REPLACEMENT_BASE64;
-    delete process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID;
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } finally {
+      for (const [name, value] of previousEnv) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      clearWorktreeCache();
+    }
   });
 
   describe('Windows process-start identity compatibility', () => {
@@ -145,6 +208,7 @@ describe('mode-state-io', () => {
     });
 
     it('should resolve writes to the git worktree root when called from a subdirectory', () => {
+      unlinkSync(join(tempDir, '.omc-workspace'));
       const nestedDir = join(tempDir, 'nested', 'cwd');
       mkdirSync(nestedDir, { recursive: true });
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
@@ -356,6 +420,7 @@ describe('mode-state-io', () => {
     });
 
     it('should read state from the git worktree root when given a subdirectory', () => {
+      unlinkSync(join(tempDir, '.omc-workspace'));
       const nestedDir = join(tempDir, 'nested', 'cwd');
       mkdirSync(nestedDir, { recursive: true });
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
@@ -587,6 +652,7 @@ describe('mode-state-io', () => {
       expect(existsSync(statePath)).toBe(false);
     });
     it('should clear state from the git worktree root when given a subdirectory', () => {
+      unlinkSync(join(tempDir, '.omc-workspace'));
       const nestedDir = join(tempDir, 'nested', 'cwd');
       mkdirSync(nestedDir, { recursive: true });
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });

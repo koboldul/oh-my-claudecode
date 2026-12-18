@@ -17,6 +17,15 @@ export * from './storage.js';
  * @returns Hook handlers for tool execution
  */
 export declare function createDirectoryReadmeInjectorHook(workingDirectory: string): {
+    planToolExecution: (toolName: string, filePath: string, sessionID: string, excludedPaths?: ReadonlySet<string>) => {
+        context: string;
+        paths: string[];
+        sections: Array<{
+            path: string;
+            context: string;
+        }>;
+        commit: (deliveredPaths?: readonly string[]) => void;
+    };
     /**
      * Process a tool execution and inject READMEs if relevant.
      */

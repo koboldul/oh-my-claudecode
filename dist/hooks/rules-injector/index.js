@@ -90,11 +90,11 @@ export function createRulesInjectorHook(workingDirectory) {
         }
         return toInject;
     }
-    function commitReservation(sessionId, reservationId, rules) {
-        commitInjectedRuleReservation(sessionId, reservationId, rules);
+    function commitReservation(sessionId, reservationId, rules, deadlineAt) {
+        commitInjectedRuleReservation(sessionId, reservationId, rules, deadlineAt);
     }
-    function releaseReservation(sessionId, reservationId) {
-        releaseInjectedRuleReservation(sessionId, reservationId);
+    function releaseReservation(sessionId, reservationId, deadlineAt) {
+        releaseInjectedRuleReservation(sessionId, reservationId, deadlineAt);
     }
     /**
      * Format one rule as one canonical context item.
@@ -114,11 +114,11 @@ export function createRulesInjectorHook(workingDirectory) {
         /**
          * Stage matching rules without marking them as delivered.
          */
-        planToolExecution: (toolName, filePath, sessionId) => {
+        planToolExecution: (toolName, filePath, sessionId, deadlineAt) => {
             if (!TRACKED_TOOLS.includes(toolName.toLowerCase())) {
                 return { rules: [] };
             }
-            return reserveInjectedRules(sessionId, planFilePathRules(filePath));
+            return reserveInjectedRules(sessionId, planFilePathRules(filePath), deadlineAt);
         },
         formatRuleForInjection,
         formatRulesForInjection,

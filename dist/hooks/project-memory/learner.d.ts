@@ -10,8 +10,11 @@
  * @param toolOutput - Output from the tool
  * @param projectRoot - Project root directory
  * @param userMessage - Optional user message for directive detection
+ * @param options - Optional enclosing hook deadline
  */
-export declare function learnFromToolOutput(toolName: string, toolInput: any, toolOutput: unknown, projectRoot: string, userMessage?: string): Promise<void>;
+export declare function learnFromToolOutput(toolName: string, toolInput: unknown, toolOutput: unknown, projectRoot: string, userMessage?: string, options?: {
+    deadlineAt?: number;
+}): Promise<void>;
 /**
  * Manually add a custom note to project memory
  *

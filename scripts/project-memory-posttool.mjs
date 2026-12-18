@@ -6,10 +6,14 @@
  */
 
 import { readStdin } from './lib/stdin.mjs';
+import { pathToFileURL } from 'node:url';
 import {
   loadHookRuntime,
   surfaceOptionalHookFailure,
 } from './lib/hook-runtime-loader.mjs';
+
+// Reserve time for fail-open output and runner teardown in the standalone hook.
+const STANDALONE_DELIVERY_RESERVE_MS = 700;
 
 function describeCanonicalFailure(result) {
   const failures = [];
@@ -43,6 +47,7 @@ async function processProjectMemoryPostTool(
   data,
   learnFromToolOutput,
   findProjectRoot,
+  deadlineAt,
 ) {
   const directory = data.directory || process.cwd();
   const projectRoot = findProjectRoot(directory);
@@ -53,6 +58,8 @@ async function processProjectMemoryPostTool(
       data.toolInput || {},
       data.toolOutput ?? '',
       projectRoot,
+      undefined,
+      deadlineAt === undefined ? undefined : { deadlineAt },
     );
   }
 
@@ -60,6 +67,28 @@ async function processProjectMemoryPostTool(
     continue: true,
     suppressOutput: true,
   };
+}
+
+export async function loadProjectMemoryPostTool() {
+  const [
+    { learnFromToolOutput },
+    { findProjectRoot },
+  ] = await Promise.all([
+    import('../dist/hooks/project-memory/learner.js'),
+    import('../dist/hooks/rules-injector/finder.js'),
+  ]);
+  if (typeof learnFromToolOutput !== 'function') {
+    throw new TypeError('Project memory learner export is unavailable.');
+  }
+  if (typeof findProjectRoot !== 'function') {
+    throw new TypeError('Project root finder export is unavailable.');
+  }
+  return (data, deadlineAt) => processProjectMemoryPostTool(
+    data,
+    learnFromToolOutput,
+    findProjectRoot,
+    deadlineAt,
+  );
 }
 
 /**
@@ -78,29 +107,20 @@ async function main() {
   }
 
   try {
+    const inputPromise = readStdin();
     const runtime = loadHookRuntime();
-    const [
-      { learnFromToolOutput },
-      { findProjectRoot },
-    ] = await Promise.all([
-      import('../dist/hooks/project-memory/learner.js'),
-      import('../dist/hooks/rules-injector/finder.js'),
-    ]);
-    if (typeof learnFromToolOutput !== 'function') {
-      throw new TypeError('Project memory learner export is unavailable.');
-    }
-    if (typeof findProjectRoot !== 'function') {
-      throw new TypeError('Project root finder export is unavailable.');
-    }
-
-    const input = await readStdin();
+    const processor = await loadProjectMemoryPostTool();
+    const input = await inputPromise;
+    const rawDeadline = Number(process.env.OMC_RUNNER_DEADLINE_AT);
+    const deadlineAt = Number.isSafeInteger(rawDeadline) && rawDeadline > 0
+      ? rawDeadline - STANDALONE_DELIVERY_RESERVE_MS
+      : undefined;
     const result = await runtime.runHookJson(
       'post-tool-use',
       input,
-      (unit, envelope) => processProjectMemoryPostTool(
+      (unit, envelope) => processor(
         runtime.buildLegacyProcessorInput(envelope, unit),
-        learnFromToolOutput,
-        findProjectRoot,
+        deadlineAt,
       ),
     );
 
@@ -124,4 +144,6 @@ async function main() {
   }
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

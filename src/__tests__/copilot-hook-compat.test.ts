@@ -1,4 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, normalize, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -68,12 +77,7 @@ const EXPECTED_SCRIPTS_BY_EVENT: Readonly<
     'git-guardrails.mjs',
   ],
   permissionRequest: ['permission-handler.mjs'],
-  postToolUse: [
-    'post-tool-verifier.mjs',
-    'project-memory-posttool.mjs',
-    'post-tool-rules-injector.mjs',
-    'post-tool-directory-context-injector.mjs',
-  ],
+  postToolUse: ['copilot-post-tool.mjs'],
   postToolUseFailure: ['post-tool-use-failure.mjs'],
   subagentStart: ['subagent-tracker.mjs'],
   subagentStop: [
@@ -245,6 +249,21 @@ function scriptName(command: string | undefined): string | undefined {
     ?.match(/\/scripts\/([A-Za-z0-9._-]+)/)?.[1];
 }
 
+function loadNativeCommandHooks(): Array<{ event: string; entry: HookCommand }> {
+  const { manifest } = resolveDeclaredHookManifest<CopilotHookManifest>(
+    COPILOT_PLUGIN_MANIFEST_PATH,
+  );
+  return Object.entries(manifest.hooks).flatMap(([event, entries]) =>
+    entries
+      .filter((entry) => entry.type === 'command')
+      .map((entry) => ({ event, entry })),
+  );
+}
+
+const PORTABLE_RE =
+  /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/run\.cjs" "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/[^"\s]+"(?: \S.*)?$/;
+const QUOTE_SPLIT_RE = /"\/scripts\//;
+
 describe('GitHub Copilot CLI native hook manifest routing', () => {
   it('routes each host through one explicit, distinct hooks manifest', () => {
     const copilot = resolveDeclaredHookManifest<CopilotHookManifest>(
@@ -259,7 +278,7 @@ describe('GitHub Copilot CLI native hook manifest routing', () => {
     expect(copilot.path).not.toBe(claude.path);
   });
 
-  it('is the exact native projection of Claude common hooks', () => {
+  it('projects Claude common hooks except for the combined Copilot post-tool entry', () => {
     const copilot = resolveDeclaredHookManifest<CopilotHookManifest>(
       COPILOT_PLUGIN_MANIFEST_PATH,
     ).manifest;
@@ -267,7 +286,18 @@ describe('GitHub Copilot CLI native hook manifest routing', () => {
       CLAUDE_PLUGIN_MANIFEST_PATH,
     ).manifest;
 
-    expect(copilot).toEqual(projectClaudeManifestToNativeCopilot(claude));
+    const projection = projectClaudeManifestToNativeCopilot(claude);
+    expect({
+      ...copilot,
+      hooks: { ...copilot.hooks, postToolUse: projection.hooks.postToolUse },
+    }).toEqual(projection);
+    expect(copilot.hooks.postToolUse).toEqual([{
+      type: 'command',
+      command: 'node "${CLAUDE_PLUGIN_ROOT}"/scripts/run.cjs "${CLAUDE_PLUGIN_ROOT}"/scripts/copilot-post-tool.mjs',
+      timeout: 5,
+      bash: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs" "${CLAUDE_PLUGIN_ROOT}/scripts/copilot-post-tool.mjs"',
+      powershell: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs" "${CLAUDE_PLUGIN_ROOT}/scripts/copilot-post-tool.mjs"',
+    }]);
   });
 
   it('registers every native event exactly once without compatibility aliases', () => {
@@ -366,5 +396,93 @@ describe('GitHub Copilot CLI native hook manifest routing', () => {
     expect(fixture.source).toBe('new');
     expect(commands.join('\n')).not.toContain('setup-init.mjs');
     expect(commands.join('\n')).not.toContain('setup-maintenance.mjs');
+  });
+});
+
+describe('GitHub Copilot CLI native hook shell variants', () => {
+  it('has nonempty native command hooks to guard', () => {
+    const hooks = loadNativeCommandHooks();
+
+    expect(hooks.length).toBeGreaterThan(0);
+    for (const { event, entry } of hooks) {
+      expect(entry.command, `${event} command`).toEqual(expect.any(String));
+      expect(entry.command?.trim(), `${event} command`).toBeTruthy();
+    }
+  });
+
+  it('declares bash and powershell variants for every native command hook', () => {
+    for (const { event, entry } of loadNativeCommandHooks()) {
+      for (const variant of ['bash', 'powershell'] as const) {
+        expect(entry[variant], `${event} ${variant}`).toEqual(expect.any(String));
+        expect(entry[variant]?.trim(), `${event} ${variant}`).toBeTruthy();
+      }
+    }
+  });
+
+  it('uses braced, fully quoted paths in both shell variants', () => {
+    for (const { event, entry } of loadNativeCommandHooks()) {
+      for (const variant of ['bash', 'powershell'] as const) {
+        const value = entry[variant] ?? '';
+        expect(value, `${event} ${variant}`).toMatch(PORTABLE_RE);
+        expect(value, `${event} ${variant} quote-split`).not.toMatch(QUOTE_SPLIT_RE);
+        expect(value, `${event} ${variant} bare var`).not.toContain('$CLAUDE_PLUGIN_ROOT');
+      }
+    }
+  });
+
+  it('keeps the launcher, script, and trailing arguments identical to command', () => {
+    for (const { event, entry } of loadNativeCommandHooks()) {
+      const command = (entry.command ?? '').replace(
+        /"\$\{CLAUDE_PLUGIN_ROOT\}"(\/scripts\/[A-Za-z0-9._-]+)/g,
+        '"${CLAUDE_PLUGIN_ROOT}$1"',
+      );
+      expect(command, `${event} command`).toMatch(PORTABLE_RE);
+      for (const variant of ['bash', 'powershell'] as const) {
+        expect(entry[variant], `${event} ${variant}`).toBe(command);
+      }
+    }
+  });
+
+  it('executes the native shell variant with a spaced root and trailing argument', () => {
+    const { manifest } = resolveDeclaredHookManifest<CopilotHookManifest>(
+      COPILOT_PLUGIN_MANIFEST_PATH,
+    );
+    const windows = process.platform === 'win32';
+    const command = manifest.hooks.subagentStart[0]?.[windows ? 'powershell' : 'bash'] ?? '';
+    expect(command).toBe(
+      'node "${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs" "${CLAUDE_PLUGIN_ROOT}/scripts/subagent-tracker.mjs" start',
+    );
+
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'omc copilot hook '));
+    const fixtureEntry = join(fixtureRoot, 'scripts', 'run.cjs');
+    try {
+      expect(fixtureRoot).toContain(' ');
+      mkdirSync(join(fixtureRoot, 'scripts'));
+      // Record shell arguments without imitating the shipped launcher.
+      writeFileSync(fixtureEntry, 'process.stdout.write(JSON.stringify(process.argv));\n');
+
+      const shellCommand = command.replaceAll('${CLAUDE_PLUGIN_ROOT}', fixtureRoot);
+      const result = spawnSync(
+        windows ? 'powershell.exe' : 'bash',
+        windows
+          ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', shellCommand]
+          : ['-c', shellCommand],
+        { encoding: 'utf8', timeout: 20_000 },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      const argv = JSON.parse(result.stdout) as string[];
+      expect(argv).toHaveLength(4);
+      expect(normalize(argv[1])).toBe(normalize(fixtureEntry));
+      expect(argv.slice(2)).toEqual([
+        `${fixtureRoot}/scripts/subagent-tracker.mjs`,
+        'start',
+      ]);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      expect(existsSync(fixtureRoot), `fixture cleanup: ${fixtureRoot}`).toBe(false);
+    }
   });
 });

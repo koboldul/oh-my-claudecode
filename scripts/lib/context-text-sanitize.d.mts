@@ -1,7 +1,8 @@
 export function cleanHostText(value: unknown, max?: number): string;
 export function cleanTextBlock(value: unknown): string;
 export function escapeIdentifier(value: unknown, max?: number): string;
-export function cleanTextBlockKeeping(value: unknown, identifiers: unknown): string;
+/** Sorted UTF-16 offsets are updated in place; offsets inside replacements move to their ends. */
+export function cleanTextBlockKeeping(value: unknown, identifiers: unknown, includeDecodeNote?: boolean, offsets?: number[]): string;
 export function fitLines(value: unknown, max: number): string;
 export function substituteText(value: unknown, pairs: unknown): string;
 export function cutText(value: unknown, max: number): string;

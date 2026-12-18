@@ -32,6 +32,7 @@ import {
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { TestProject } from 'vitest/node';
 
 /**
  * Per-run homes are named `<prefix><host tag>-<pid of the vitest process>-<random>`,
@@ -230,7 +231,7 @@ export function removeStaleTestHomes(outerHome: string, ownPrefix: string, now: 
   }
 }
 
-export default function setup(): () => void {
+export default function setup(project?: TestProject): () => void {
   const outerHome = homedir();
   // A vitest run started by a test (workflow-drift-guard-script.test.ts)
   // already has a per-run home. The checks on the real home do not apply.
@@ -268,8 +269,33 @@ export default function setup(): () => void {
   for (const name of LOCATION_VARS) delete process.env[name];
   const stopHeartbeat = startHomeHeartbeat(testHome);
 
-  return () => {
+  const cleanup = () => {
     stopHeartbeat();
+    try {
+      rmSync(testHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (error) {
+      process.exitCode = 1;
+      throw error;
+    }
+  };
+
+  if (project) {
+    const vitest = project.vitest;
+    const close = vitest.close;
+    // Global teardown precedes worker shutdown; keep HOME until close completes.
+    vitest.close = async () => {
+      // Nested setups observe the same active wrapper; the first unwind restores close.
+      const activeClose = vitest.close;
+      try {
+        await close.call(vitest);
+        cleanup();
+      } finally {
+        if (vitest.close === activeClose) vitest.close = close;
+      }
+    };
+  }
+
+  return () => {
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -277,12 +303,7 @@ export default function setup(): () => void {
 
     const canaryChanged = !nested && readOrNull(canaryPath) !== canaryBefore;
 
-    try {
-      rmSync(testHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    } catch (error) {
-      // The next run removes it.
-      console.warn(`Could not remove ${testHome}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    if (!project) cleanup();
 
     if (canaryChanged) {
       // Vitest reports an error thrown here but still exits 0, so set the

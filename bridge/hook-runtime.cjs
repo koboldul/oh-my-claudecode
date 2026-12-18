@@ -2237,8 +2237,8 @@ function parseWindowsProcessStartIdentity(value) {
   const parsed = parseWindowsDmtfTimestamp(value);
   return parsed ? `windows-dmtf-us:${parsed.epochMicroseconds.toString()}` : void 0;
 }
-function getProcessStartIdentitySync(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+function getProcessStartIdentitySync(pid, deadlineAt) {
+  if (!Number.isInteger(pid) || pid <= 0 || isDeadlineExceeded(deadlineAt)) return null;
   if (process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(pid) || process.env.OMC_TEST_FILE_LOCK_PROCESS_START_UNKNOWN_PID === String(pid)) {
     return null;
   }
@@ -2258,6 +2258,8 @@ function getProcessStartIdentitySync(pid) {
       identity = error.code === "ENOENT" ? "absent" : null;
     }
   } else if (process.platform === "darwin") {
+    const timeoutMs = Math.floor(Math.min(1e3, remainingDeadlineMs(deadlineAt) ?? 1e3));
+    if (timeoutMs <= 0) return null;
     try {
       const stdout = (0, import_child_process2.execFileSync)(
         "ps",
@@ -2266,7 +2268,7 @@ function getProcessStartIdentitySync(pid) {
           encoding: "utf8",
           env: { ...process.env, LC_ALL: "C" },
           stdio: ["ignore", "pipe", "ignore"],
-          timeout: 1e3,
+          timeout: timeoutMs,
           windowsHide: true
         }
       );
@@ -2276,16 +2278,22 @@ function getProcessStartIdentitySync(pid) {
       identity = isProcessAlive(pid) ? null : "absent";
     }
   } else if (process.platform === "win32") {
+    const timeoutMs = Math.floor(Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3));
+    if (timeoutMs <= 0) return null;
     if (pid === process.pid) {
-      const raw = processIdentityAuthority().readSelfSync(5e3);
-      return raw ? canonicalSyncIdentityFromTicks(raw) ?? null : null;
+      const raw = processIdentityAuthority().readSelfSync(timeoutMs);
+      return raw && !isDeadlineExceeded(deadlineAt) ? canonicalSyncIdentityFromTicks(raw) ?? null : null;
     }
     const startedAt = process.hrtime.bigint();
-    const permit = processIdentityAuthority().acquireProbePermitSync(5e3);
+    const permit = processIdentityAuthority().acquireProbePermitSync(timeoutMs);
     if (!permit) return null;
+    const remaining = () => Math.floor(Math.min(
+      timeoutMs - Number(process.hrtime.bigint() - startedAt) / 1e6,
+      remainingDeadlineMs(deadlineAt) ?? timeoutMs
+    ));
     try {
-      const remaining = Math.floor(5e3 - Number(process.hrtime.bigint() - startedAt) / 1e6);
-      if (remaining <= 0) return null;
+      const remainingMs = remaining();
+      if (remainingMs <= 0) return null;
       const stdout = (0, import_child_process2.execFileSync)(
         "powershell",
         [
@@ -2297,15 +2305,15 @@ function getProcessStartIdentitySync(pid) {
         {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
-          timeout: remaining,
+          timeout: remainingMs,
           windowsHide: true
         }
       );
       identity = parseWindowsProcessStartIdentity(stdout) ?? null;
     } catch {
       try {
-        const remaining = Math.floor(5e3 - Number(process.hrtime.bigint() - startedAt) / 1e6);
-        if (remaining <= 0) return null;
+        const remainingMs = remaining();
+        if (remainingMs <= 0) return null;
         const stdout = (0, import_child_process2.execFileSync)(
           "wmic",
           [
@@ -2319,7 +2327,7 @@ function getProcessStartIdentitySync(pid) {
           {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
-            timeout: Math.min(1e3, remaining),
+            timeout: Math.min(1e3, remainingMs),
             windowsHide: true
           }
         );
@@ -2331,6 +2339,7 @@ function getProcessStartIdentitySync(pid) {
       permit.release();
     }
   }
+  if (isDeadlineExceeded(deadlineAt)) return null;
   if (pid === process.pid && process.platform !== "win32" && identity !== null && identity !== "absent") {
     currentProcessStartIdentitySync = identity;
   }
@@ -2348,6 +2357,8 @@ async function getProcessStartTime(pid, deadlineAt) {
   return void 0;
 }
 async function getProcessStartTimeWindows(pid, deadlineAt) {
+  const timeoutMs = Math.floor(Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3));
+  if (timeoutMs <= 0) return void 0;
   try {
     const { stdout } = await execFileAsync("wmic", [
       "process",
@@ -2356,7 +2367,7 @@ async function getProcessStartTimeWindows(pid, deadlineAt) {
       "get",
       "CreationDate",
       "/format:csv"
-    ], { timeout: Math.max(1, Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3)), windowsHide: true });
+    ], { timeout: timeoutMs, windowsHide: true });
     const wmicTime = parseWmicCreationDate(stdout);
     if (wmicTime !== void 0) return wmicTime;
   } catch {
@@ -2370,6 +2381,8 @@ function parseWmicCreationDate(stdout) {
   return parseWindowsDmtfTimestamp(stdout)?.epochMilliseconds;
 }
 async function getProcessStartTimeWindowsPowerShellCim(pid, deadlineAt) {
+  const timeoutMs = Math.floor(Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3));
+  if (timeoutMs <= 0) return void 0;
   try {
     const { stdout } = await execFileAsync(
       "powershell",
@@ -2379,7 +2392,7 @@ async function getProcessStartTimeWindowsPowerShellCim(pid, deadlineAt) {
         "-Command",
         `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction Stop; if ($p -and $p.CreationDate) { [System.Management.ManagementDateTimeConverter]::ToDmtfDateTime([datetime]$p.CreationDate) }`
       ],
-      { timeout: Math.max(1, Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3)), windowsHide: true }
+      { timeout: timeoutMs, windowsHide: true }
     );
     return parseWmicCreationDate(stdout);
   } catch {
@@ -2387,6 +2400,8 @@ async function getProcessStartTimeWindowsPowerShellCim(pid, deadlineAt) {
   }
 }
 async function getProcessStartTimeWindowsPowerShellProcess(pid, deadlineAt) {
+  const timeoutMs = Math.floor(Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3));
+  if (timeoutMs <= 0) return void 0;
   try {
     const { stdout } = await execFileAsync(
       "powershell",
@@ -2396,7 +2411,7 @@ async function getProcessStartTimeWindowsPowerShellProcess(pid, deadlineAt) {
         "-Command",
         `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p -and $p.StartTime) { [System.Management.ManagementDateTimeConverter]::ToDmtfDateTime([datetime]$p.StartTime) }`
       ],
-      { timeout: Math.max(1, Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3)), windowsHide: true }
+      { timeout: timeoutMs, windowsHide: true }
     );
     return parseWmicCreationDate(stdout);
   } catch {
@@ -2404,10 +2419,12 @@ async function getProcessStartTimeWindowsPowerShellProcess(pid, deadlineAt) {
   }
 }
 async function getProcessStartTimeMacOS(pid, deadlineAt) {
+  const timeoutMs = Math.floor(Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3));
+  if (timeoutMs <= 0) return void 0;
   try {
     const { stdout } = await execFileAsync("ps", ["-p", String(pid), "-o", "lstart="], {
       env: { ...process.env, LC_ALL: "C" },
-      timeout: Math.max(1, Math.min(5e3, remainingDeadlineMs(deadlineAt) ?? 5e3)),
+      timeout: timeoutMs,
       windowsHide: true
     });
     const date = new Date(stdout.trim());
@@ -2610,7 +2627,7 @@ async function getProcessStartIdentity(pid, deadlineAt) {
   if (process.platform === "win32") {
     return pid === process.pid ? processIdentityAuthority().warmSelf({ deadlineAt }) : getProcessStartIdentityWindows(pid, deadlineAt);
   }
-  const synchronousIdentity = getProcessStartIdentitySync(pid);
+  const synchronousIdentity = getProcessStartIdentitySync(pid, deadlineAt);
   if (synchronousIdentity === "absent") return null;
   if (synchronousIdentity !== null) return synchronousIdentity;
   const startTime = await getProcessStartTime(pid, deadlineAt);
@@ -2624,6 +2641,7 @@ async function isProcessIdentityLive(pid, expectedStartIdentity, deadlineAt) {
   if (process.platform === "win32") {
     if (!windowsProcessStartAuthority(expectedStartIdentity)) return "unknown";
     const identity2 = await getProcessStartIdentity(pid, deadlineAt);
+    if (isDeadlineExceeded(deadlineAt)) return "unknown";
     if (identity2 === null) return isProcessAlive(pid) ? "unknown" : "dead";
     const matches = windowsProcessStartIdentitiesMatch(
       identity2,
@@ -2638,6 +2656,7 @@ async function isProcessIdentityLive(pid, expectedStartIdentity, deadlineAt) {
     expected = converted;
   }
   const identity = await getProcessStartIdentity(pid, deadlineAt);
+  if (isDeadlineExceeded(deadlineAt)) return "unknown";
   if (identity === null) return isProcessAlive(pid) ? "unknown" : "dead";
   return identity === expected ? "live" : "mismatch";
 }
@@ -8104,6 +8123,9 @@ var init_platform = __esm({
 });
 
 // src/lib/file-lock.ts
+function deadlineExpired(deadlineAt) {
+  return deadlineAt !== void 0 && Date.now() >= deadlineAt;
+}
 function identityForFd(fd) {
   const stat = (0, import_fs10.fstatSync)(fd);
   return { dev: stat.dev, ino: stat.ino };
@@ -8160,7 +8182,8 @@ function processStartIdentitiesMatch(current, expected) {
   }
   return normalizedCurrent === normalizedExpected;
 }
-function staleLockObservation(lockPath, staleLockMs, requireAuthenticatedOwner = false) {
+function staleLockObservation(lockPath, staleLockMs, requireAuthenticatedOwner = false, deadlineAt) {
+  if (deadlineExpired(deadlineAt)) return null;
   try {
     const stat = (0, import_fs10.lstatSync)(lockPath);
     const now = Date.now();
@@ -8185,7 +8208,7 @@ function staleLockObservation(lockPath, staleLockMs, requireAuthenticatedOwner =
     if (!isProcessAlive(pid)) return observation;
     const expectedStart = observation.owner.processStartIdentity;
     if (!expectedStart) return null;
-    const currentStart = getProcessStartIdentitySync(pid);
+    const currentStart = getProcessStartIdentitySync(pid, deadlineAt);
     if (currentStart === "absent") return observation;
     if (currentStart === null) return null;
     const matches = processStartIdentitiesMatch(
@@ -8207,9 +8230,9 @@ function observedLockStillMatches(lockPath, observation) {
     return false;
   }
 }
-function reapObservedLock(lockPath, observation) {
+function reapObservedLock(lockPath, observation, deadlineAt) {
   try {
-    if (!observedLockStillMatches(lockPath, observation)) return false;
+    if (deadlineExpired(deadlineAt) || !observedLockStillMatches(lockPath, observation) || deadlineExpired(deadlineAt)) return false;
     (0, import_fs10.unlinkSync)(lockPath);
     return true;
   } catch {
@@ -8230,7 +8253,8 @@ function waitSync(waitMs) {
     }
   }
 }
-function recoveryOperationHasContender(recoveryPath, ownClaimPath) {
+function recoveryOperationHasContender(recoveryPath, ownClaimPath, recoverStaleClaims = true, deadlineAt) {
+  if (deadlineExpired(deadlineAt)) return true;
   const directory = path2.dirname(recoveryPath);
   const prefix = `${path2.basename(recoveryPath)}${RECLAMATION_RECOVERY_CLAIM_SUFFIX}`;
   let names;
@@ -8240,30 +8264,33 @@ function recoveryOperationHasContender(recoveryPath, ownClaimPath) {
     return true;
   }
   for (const name of names) {
+    if (deadlineExpired(deadlineAt)) return true;
     if (!name.startsWith(prefix)) continue;
     const contenderPath = path2.join(directory, name);
     if (contenderPath === ownClaimPath) continue;
+    if (!recoverStaleClaims) return true;
     const stale = staleLockObservation(
       contenderPath,
       RECLAMATION_RECOVERY_STALE_MS,
-      true
+      true,
+      deadlineAt
     );
     if (stale) {
-      if (reapObservedLock(contenderPath, stale)) continue;
+      if (reapObservedLock(contenderPath, stale, deadlineAt)) continue;
       if (!identityForPath(contenderPath)) continue;
     }
     return true;
   }
-  return false;
+  return deadlineExpired(deadlineAt);
 }
-function withRecoveryPathOperation(lockPath, callback) {
+function withRecoveryPathOperation(lockPath, callback, recoverStalePaths = true, deadlineAt) {
   const recoveryPath = `${lockPath}${RECLAMATION_GUARD_SUFFIX}${RECLAMATION_RECOVERY_SUFFIX}`;
-  const owner = currentLockOwner();
+  const owner = currentLockOwner(deadlineAt);
   if (!owner) return { acquired: false, value: void 0 };
   const claimPath = `${recoveryPath}${RECLAMATION_RECOVERY_CLAIM_SUFFIX}${owner.nonce}`;
   let claim;
   try {
-    claim = createOwnedLockAtomically(claimPath, owner);
+    claim = createOwnedLockAtomically(claimPath, owner, false, deadlineAt);
   } catch (error) {
     if (isExistsError(error)) {
       return { acquired: false, value: void 0 };
@@ -8272,7 +8299,12 @@ function withRecoveryPathOperation(lockPath, callback) {
   }
   if (!claim) return { acquired: false, value: void 0 };
   try {
-    if (recoveryOperationHasContender(recoveryPath, claimPath)) {
+    if (recoveryOperationHasContender(
+      recoveryPath,
+      claimPath,
+      recoverStalePaths,
+      deadlineAt
+    ) || deadlineExpired(deadlineAt)) {
       return { acquired: false, value: void 0 };
     }
     return { acquired: true, value: callback() };
@@ -8280,24 +8312,28 @@ function withRecoveryPathOperation(lockPath, callback) {
     releaseOwnedPath(claim);
   }
 }
-function withReclamationRecoveryBarrier(lockPath, callback) {
+function withReclamationRecoveryBarrier(lockPath, callback, recoverStalePaths = true, deadlineAt) {
   const recoveryPath = `${lockPath}${RECLAMATION_GUARD_SUFFIX}${RECLAMATION_RECOVERY_SUFFIX}`;
   const operation = withRecoveryPathOperation(lockPath, () => {
     let recovery;
     try {
-      recovery = createOwnedLockAtomically(recoveryPath);
+      recovery = createOwnedLockAtomically(recoveryPath, void 0, false, deadlineAt);
     } catch (error) {
       if (!isExistsError(error)) throw error;
+      if (!recoverStalePaths) {
+        return { acquired: false, value: void 0 };
+      }
       const stale = staleLockObservation(
         recoveryPath,
         RECLAMATION_RECOVERY_STALE_MS,
-        true
+        true,
+        deadlineAt
       );
-      if (!stale || !reapObservedLock(recoveryPath, stale)) {
+      if (!stale || !reapObservedLock(recoveryPath, stale, deadlineAt)) {
         return { acquired: false, value: void 0 };
       }
       try {
-        recovery = createOwnedLockAtomically(recoveryPath);
+        recovery = createOwnedLockAtomically(recoveryPath, void 0, false, deadlineAt);
       } catch (retryError) {
         if (isExistsError(retryError)) {
           return { acquired: false, value: void 0 };
@@ -8307,38 +8343,43 @@ function withReclamationRecoveryBarrier(lockPath, callback) {
     }
     if (!recovery) return { acquired: false, value: void 0 };
     try {
+      if (deadlineExpired(deadlineAt)) {
+        return { acquired: false, value: void 0 };
+      }
       return { acquired: true, value: callback() };
     } finally {
       releaseOwnedPath(recovery);
     }
-  });
+  }, recoverStalePaths, deadlineAt);
   if (!operation.acquired || !operation.value) {
     return { acquired: false, value: void 0 };
   }
   return operation.value;
 }
-function recoverStaleReclamationRecoveryBarrier(lockPath) {
+function recoverStaleReclamationRecoveryBarrier(lockPath, deadlineAt) {
   const recoveryPath = `${lockPath}${RECLAMATION_GUARD_SUFFIX}${RECLAMATION_RECOVERY_SUFFIX}`;
   const operation = withRecoveryPathOperation(lockPath, () => {
     const stale = staleLockObservation(
       recoveryPath,
       RECLAMATION_RECOVERY_STALE_MS,
-      true
+      true,
+      deadlineAt
     );
-    return !!stale && reapObservedLock(recoveryPath, stale);
-  });
+    return !!stale && reapObservedLock(recoveryPath, stale, deadlineAt);
+  }, true, deadlineAt);
   return operation.acquired && operation.value === true;
 }
-function recoverStaleReclamationGuard(lockPath) {
+function recoverStaleReclamationGuard(lockPath, deadlineAt) {
   const guardPath = `${lockPath}${RECLAMATION_GUARD_SUFFIX}`;
   const recovery = withReclamationRecoveryBarrier(lockPath, () => {
     const stale = staleLockObservation(
       guardPath,
       RECLAMATION_GUARD_STALE_MS,
-      true
+      true,
+      deadlineAt
     );
-    return !!stale && reapObservedLock(guardPath, stale);
-  });
+    return !!stale && reapObservedLock(guardPath, stale, deadlineAt);
+  }, true, deadlineAt);
   return recovery.acquired && recovery.value === true;
 }
 function releaseOwnedPath(handle) {
@@ -8353,14 +8394,17 @@ function releaseOwnedPath(handle) {
   } catch {
   }
 }
-function withReclamationGuard(lockPath, callback, timeoutMs = 0) {
+function withReclamationGuard(lockPath, callback, timeoutMs = 0, deadlineAt) {
   const guardPath = `${lockPath}${RECLAMATION_GUARD_SUFFIX}`;
   const recoveryPath = `${guardPath}${RECLAMATION_RECOVERY_SUFFIX}`;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Math.min(Date.now() + timeoutMs, deadlineAt ?? Infinity);
   let guard = null;
   while (!guard) {
+    if (deadlineExpired(deadlineAt)) {
+      return { acquired: false, value: void 0 };
+    }
     if (identityForPath(recoveryPath)) {
-      if (recoverStaleReclamationRecoveryBarrier(lockPath)) continue;
+      if (recoverStaleReclamationRecoveryBarrier(lockPath, deadlineAt)) continue;
       if (Date.now() >= deadline) {
         return { acquired: false, value: void 0 };
       }
@@ -8368,15 +8412,19 @@ function withReclamationGuard(lockPath, callback, timeoutMs = 0) {
       continue;
     }
     try {
-      guard = createOwnedLock(guardPath);
+      guard = createOwnedLockAtomically(guardPath, void 0, true, deadlineAt);
     } catch (error) {
       if (!isExistsError(error)) throw error;
-      if (recoverStaleReclamationGuard(lockPath)) continue;
+      if (recoverStaleReclamationGuard(lockPath, deadlineAt)) continue;
       if (Date.now() >= deadline) {
         return { acquired: false, value: void 0 };
       }
       waitSync(Math.min(5, Math.max(1, deadline - Date.now())));
       continue;
+    }
+    if (guard && (identityForPath(recoveryPath) || !handleStillOwnsPath(guard))) {
+      releaseOwnedPath(guard);
+      guard = null;
     }
     if (!guard) {
       if (Date.now() >= deadline) {
@@ -8387,14 +8435,17 @@ function withReclamationGuard(lockPath, callback, timeoutMs = 0) {
   }
   if (!guard) return { acquired: false, value: void 0 };
   try {
+    if (deadlineExpired(deadlineAt)) {
+      return { acquired: false, value: void 0 };
+    }
     return { acquired: true, value: callback() };
   } finally {
     releaseOwnedPath(guard);
   }
 }
-function currentLockOwner() {
-  const processStartIdentity2 = getProcessStartIdentitySync(process.pid);
-  if (processStartIdentity2 === null || processStartIdentity2 === "absent") {
+function currentLockOwner(deadlineAt) {
+  const processStartIdentity2 = getProcessStartIdentitySync(process.pid, deadlineAt);
+  if (processStartIdentity2 === null || processStartIdentity2 === "absent" || deadlineExpired(deadlineAt)) {
     return null;
   }
   return {
@@ -8405,9 +8456,9 @@ function currentLockOwner() {
     timestamp: Date.now()
   };
 }
-function createOwnedLock(lockPath, suppliedOwner) {
-  const owner = suppliedOwner ?? currentLockOwner();
-  if (!owner) return null;
+function createOwnedLock(lockPath, suppliedOwner, deadlineAt) {
+  const owner = suppliedOwner ?? currentLockOwner(deadlineAt);
+  if (!owner || deadlineExpired(deadlineAt)) return null;
   const ownerRaw = JSON.stringify(owner);
   const ownerBytes = Buffer.from(ownerRaw, "utf8");
   const fd = (0, import_fs10.openSync)(
@@ -8454,13 +8505,18 @@ function createOwnedLock(lockPath, suppliedOwner) {
     if (!verifiedBytes.equals(ownerBytes)) {
       throw new Error(`Failed to verify file lock owner: ${lockPath}`);
     }
-    return {
+    const handle = {
       fd,
       path: lockPath,
       owner,
       ownerRaw,
       identity: creationIdentity
     };
+    if (deadlineExpired(deadlineAt)) {
+      releaseOwnedPath(handle);
+      return null;
+    }
+    return handle;
   } catch (writeErr) {
     try {
       (0, import_fs10.closeSync)(fd);
@@ -8475,15 +8531,19 @@ function createOwnedLock(lockPath, suppliedOwner) {
     throw writeErr;
   }
 }
-function createOwnedLockAtomically(lockPath, suppliedOwner) {
-  const owner = suppliedOwner ?? currentLockOwner();
-  if (!owner) return null;
+function createOwnedLockAtomically(lockPath, suppliedOwner, allowNonAtomicGuard = false, deadlineAt) {
+  const owner = suppliedOwner ?? currentLockOwner(deadlineAt);
+  if (!owner || deadlineExpired(deadlineAt)) return null;
   const publicationPath = path2.join(
     path2.dirname(lockPath),
     `.${path2.basename(lockPath)}.publish.${owner.nonce}.tmp`
   );
-  const publication = createOwnedLock(publicationPath, owner);
+  const publication = createOwnedLock(publicationPath, owner, deadlineAt);
   if (!publication) return null;
+  if (deadlineExpired(deadlineAt)) {
+    releaseOwnedPath(publication);
+    return null;
+  }
   let linked = false;
   try {
     (0, import_fs10.linkSync)(publicationPath, lockPath);
@@ -8514,6 +8574,17 @@ function createOwnedLockAtomically(lockPath, suppliedOwner) {
       }
     }
     releaseOwnedPath(publication);
+    const code = error?.code;
+    if (!linked && allowNonAtomicGuard && (code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS" || code === "EPERM")) {
+      const guard = createOwnedLock(lockPath, owner, deadlineAt);
+      if (guard) {
+        process.emitWarning(
+          `File-lock guard hard-link publication failed (${code}); using a non-atomic compatibility guard. Incomplete guards require quiescent maintenance.`,
+          { code: "OMC_FILE_LOCK_NONATOMIC_GUARD" }
+        );
+      }
+      return guard;
+    }
     throw error;
   }
 }
@@ -8533,17 +8604,18 @@ function handleStillOwnsPath(handle) {
 function lockPathFor(filePath) {
   return filePath + ".lock";
 }
-function tryAcquireSync(lockPath, staleLockMs) {
+function tryAcquireSync(lockPath, staleLockMs, deadlineAt, cleanupDeadlineAt) {
+  if (deadlineExpired(deadlineAt)) return null;
   ensureDirSync(path2.dirname(lockPath));
   const guarded = withReclamationGuard(lockPath, () => {
     try {
-      return createOwnedLock(lockPath);
+      return createOwnedLock(lockPath, void 0, deadlineAt);
     } catch (err) {
       if (err && typeof err === "object" && "code" in err && err.code === "EEXIST") {
-        const stale = staleLockObservation(lockPath, staleLockMs);
-        if (stale && reapObservedLock(lockPath, stale)) {
+        const stale = staleLockObservation(lockPath, staleLockMs, false, deadlineAt);
+        if (stale && reapObservedLock(lockPath, stale, deadlineAt)) {
           try {
-            return createOwnedLock(lockPath);
+            return createOwnedLock(lockPath, void 0, deadlineAt);
           } catch {
             return null;
           }
@@ -8552,27 +8624,41 @@ function tryAcquireSync(lockPath, staleLockMs) {
       }
       throw err;
     }
-  });
-  return guarded.acquired ? guarded.value ?? null : null;
+  }, 0, deadlineAt);
+  const handle = guarded.acquired ? guarded.value ?? null : null;
+  if (handle && deadlineExpired(deadlineAt)) {
+    releaseFileLockSync(handle, cleanupDeadlineAt);
+    return null;
+  }
+  return handle;
 }
-function releaseFileLockSync(handle) {
+function releaseFileLockSync(handle, deadlineAt) {
+  const remainingMs = Math.min(
+    RELEASE_GUARD_TIMEOUT_MS,
+    Math.max(0, (deadlineAt ?? Infinity) - Date.now())
+  );
   try {
     const guarded = withReclamationGuard(handle.path, () => {
       releaseOwnedPath(handle);
-    }, RELEASE_GUARD_TIMEOUT_MS);
+    }, remainingMs, deadlineAt);
     if (guarded.acquired) return;
   } catch {
   }
   try {
     const cleanup = withReclamationRecoveryBarrier(handle.path, () => {
       releaseOwnedPath(handle);
-    });
+    }, true, deadlineAt);
     if (cleanup.acquired) return;
   } catch {
   }
   try {
     (0, import_fs10.closeSync)(handle.fd);
   } catch {
+  }
+  if (deadlineAt !== void 0) {
+    process.emitWarning(`Could not safely release file lock before deadline: ${handle.path}`, {
+      code: "OMC_FILE_LOCK_RELEASE_DEADLINE"
+    });
   }
 }
 function sleep(ms) {
@@ -8582,18 +8668,19 @@ async function acquireFileLock(lockPath, opts) {
   const staleLockMs = opts?.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
   const timeoutMs = opts?.timeoutMs ?? 0;
   const retryDelayMs = opts?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const handle = tryAcquireSync(lockPath, staleLockMs);
+  const deadline = timeoutMs > 0 ? Math.min(Date.now() + timeoutMs, opts?.deadlineAt ?? Infinity) : opts?.deadlineAt;
+  const handle = tryAcquireSync(lockPath, staleLockMs, deadline, opts?.deadlineAt);
   if (handle || timeoutMs <= 0) return handle;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (deadline !== void 0 && Date.now() < deadline) {
     await sleep(Math.min(retryDelayMs, deadline - Date.now()));
-    const retryHandle = tryAcquireSync(lockPath, staleLockMs);
+    if (deadlineExpired(deadline)) break;
+    const retryHandle = tryAcquireSync(lockPath, staleLockMs, deadline, opts?.deadlineAt);
     if (retryHandle) return retryHandle;
   }
   return null;
 }
-function releaseFileLock(handle) {
-  releaseFileLockSync(handle);
+function releaseFileLock(handle, deadlineAt) {
+  releaseFileLockSync(handle, deadlineAt);
 }
 async function withFileLock(lockPath, fn, opts) {
   const handle = await acquireFileLock(lockPath, opts);
@@ -8603,7 +8690,7 @@ async function withFileLock(lockPath, fn, opts) {
   try {
     return await fn();
   } finally {
-    releaseFileLock(handle);
+    releaseFileLock(handle, opts?.deadlineAt);
   }
 }
 var import_fs10, import_crypto4, path2, DEFAULT_STALE_LOCK_MS, DEFAULT_RETRY_DELAY_MS, RECLAMATION_GUARD_SUFFIX, RECLAMATION_RECOVERY_SUFFIX, RECLAMATION_RECOVERY_CLAIM_SUFFIX, RECLAMATION_GUARD_STALE_MS, RECLAMATION_RECOVERY_STALE_MS, MAX_LOCK_MTIME_FUTURE_SKEW_MS, RELEASE_GUARD_TIMEOUT_MS, WINDOWS_MAX_EPOCH_MICROSECONDS;

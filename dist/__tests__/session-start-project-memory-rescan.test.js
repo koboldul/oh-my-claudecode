@@ -17,7 +17,14 @@ async function withProject(run) {
             cwd: projectDir,
             input: JSON.stringify({ cwd: projectDir, session_id: "sess-pm", hook_event_name: "SessionStart" }),
             encoding: "utf-8",
-            env: { ...process.env, CLAUDE_PLUGIN_ROOT: process.cwd(), CLAUDE_CONFIG_DIR: join(sandbox, "claude"), OMC_STATE_DIR: "" },
+            env: {
+                ...process.env,
+                CLAUDE_PLUGIN_ROOT: process.cwd(),
+                CLAUDE_CONFIG_DIR: join(sandbox, "claude"),
+                OMC_STATE_DIR: "",
+                // Notification delivery is unrelated here and may outlive the fixture cwd.
+                OMC_NOTIFY: "0",
+            },
         });
         expect(result.status).toBe(0);
         return result.stdout;
@@ -40,11 +47,15 @@ describe("session-start with stale project memory", () => {
             probeExtraKey: "written by project_memory_write",
         });
         writeFileSync(memoryPath, seeded);
-        expect(runHook()).toContain("<project-memory-context>");
+        const output = runHook();
+        expect(output).toContain("<project-memory-context>");
+        expect(output).toContain("src/keep.ts");
         expect(readFileSync(memoryPath, "utf-8")).toBe(seeded);
     }));
     it("shows detected context on a first run without writing project memory itself", () => withProject((projectDir, runHook) => {
-        expect(runHook()).toContain("<project-memory-context>");
+        const output = runHook();
+        expect(output).toContain("<project-memory-context>");
+        expect(output).toContain("test=npm test");
         expect(existsSync(join(projectDir, ".omc", "project-memory.json"))).toBe(false);
     }));
 });

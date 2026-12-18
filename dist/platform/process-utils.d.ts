@@ -38,7 +38,7 @@ export declare function parseWindowsProcessStartIdentity(value: string): string 
  * Synchronous process-start identity for exclusive file-lock ownership.
  * `absent` proves the PID is not live; `null` means identity is unavailable.
  */
-export declare function getProcessStartIdentitySync(pid: number): ProcessStartIdentitySync;
+export declare function getProcessStartIdentitySync(pid: number, deadlineAt?: number): ProcessStartIdentitySync;
 export interface CurrentProcessIdentityWarmOptions {
     deadlineAt?: number;
     signal?: AbortSignal;

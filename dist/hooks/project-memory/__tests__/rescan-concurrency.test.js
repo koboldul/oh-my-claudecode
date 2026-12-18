@@ -12,7 +12,7 @@ import fs from "fs/promises";
 import path from "path";
 import os from "os";
 import { contextCollector } from "../../../features/context-injector/collector.js";
-import { loadProjectMemory, saveProjectMemory } from "../storage.js";
+import { getMemoryPath, loadProjectMemory, saveProjectMemory } from "../storage.js";
 import { addCustomNote } from "../learner.js";
 import { withProjectMemoryLock } from "../storage.js";
 import { CACHE_EXPIRY_MS } from "../constants.js";
@@ -63,15 +63,15 @@ function makeMemory(projectRoot, overrides = {}) {
 }
 describe("Project Memory rescan concurrency", () => {
     let tempDir;
-    let previousHome;
-    let previousUserProfile;
+    let previousDisableMultirepo;
     beforeEach(async () => {
         delete process.env.OMC_STATE_DIR;
-        tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "rescan-concurrency-"));
-        previousHome = process.env.HOME;
-        previousUserProfile = process.env.USERPROFILE;
-        process.env.HOME = tempDir;
-        process.env.USERPROFILE = tempDir;
+        previousDisableMultirepo = process.env.OMC_DISABLE_MULTIREPO;
+        delete process.env.OMC_DISABLE_MULTIREPO;
+        // Keep the worker HOME alive for cached identity lanes while isolating each project.
+        tempDir = await fs.mkdtemp(path.join(os.homedir(), "rescan-concurrency-"));
+        await fs.writeFile(path.join(tempDir, ".omc-workspace"), "");
+        expect(getMemoryPath(tempDir)).toBe(path.join(tempDir, ".omc", "project-memory.json"));
         await fs.writeFile(path.join(tempDir, "package.json"), JSON.stringify({ name: "rescan-race-app", scripts: { build: "tsc", test: "vitest" } }, null, 2));
         await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}");
         detectorGate.detected = null;
@@ -84,15 +84,11 @@ describe("Project Memory rescan concurrency", () => {
         contextCollector.clear("rescan-race-2");
         clearProjectMemorySession("rescan-race-1");
         clearProjectMemorySession("rescan-race-2");
+        if (previousDisableMultirepo === undefined)
+            delete process.env.OMC_DISABLE_MULTIREPO;
+        else
+            process.env.OMC_DISABLE_MULTIREPO = previousDisableMultirepo;
         await fs.rm(tempDir, { recursive: true, force: true });
-        if (previousHome === undefined)
-            delete process.env.HOME;
-        else
-            process.env.HOME = previousHome;
-        if (previousUserProfile === undefined)
-            delete process.env.USERPROFILE;
-        else
-            process.env.USERPROFILE = previousUserProfile;
     });
     it("registerProjectMemoryContext keeps a note written while a stale rescan is detecting", async () => {
         const sessionId = "rescan-race-1";

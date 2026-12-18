@@ -31,7 +31,7 @@ export declare function saveProjectMemory(projectRoot: string, memory: ProjectMe
  * @param fn Function to execute under lock
  * @returns The function's return value
  */
-export declare function withProjectMemoryLock<T>(projectRoot: string, fn: () => T | Promise<T>): Promise<T>;
+export declare function withProjectMemoryLock<T>(projectRoot: string, fn: () => T | Promise<T>, deadlineAt?: number): Promise<T>;
 /**
  * Check if the memory cache is stale and should be rescanned
  */

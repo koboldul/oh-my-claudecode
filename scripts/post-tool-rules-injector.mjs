@@ -38,6 +38,7 @@ const DEFAULT_STDOUT_FLUSH_TIMEOUT_MS = 1_500;
 const STDOUT_WRITE_CHUNK_BYTES = 16 * 1024;
 const STDOUT_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const { writeHostStdoutAndWait } = hostStdoutWriter;
+export const RULES_DELIVERY_RESERVE_MS = 600;
 
 function stdoutFlushTimeoutMs() {
   const parsed = Number.parseInt(
@@ -164,7 +165,7 @@ function writeStreamStdoutAndWait(payload) {
   });
 }
 
-async function writeStdoutAndWait(output) {
+export async function writeStdoutAndWait(output) {
   const serialized = `${JSON.stringify(output)}\n`;
   const payload = Buffer.from(serialized, 'utf8');
   if (process.env[HOST_DELIVERY_ACK_ENV] === '1') {
@@ -232,7 +233,7 @@ function appendCompleteBoundedContext(runtime, contexts, context) {
   return true;
 }
 
-function processRulesInjector(
+export function processRulesInjector(
   data,
   envelope,
   runtime,
@@ -242,6 +243,7 @@ function processRulesInjector(
   emittedContexts,
   stagedKeys,
   sanitize,
+  deadlineAt,
 ) {
   const toolName = data.toolName || '';
   const toolInput = data.toolInput || {};
@@ -260,7 +262,7 @@ function processRulesInjector(
   // Internally, planToolExecution calls findProjectRoot(filePath) to
   // determine the project boundary — so worktree isolation is maintained
   // even when cwd points to a parent repository.
-  const reservation = hook.planToolExecution(toolName, filePath, sessionId);
+  const reservation = hook.planToolExecution(toolName, filePath, sessionId, deadlineAt);
   if (reservation.reservationId) {
     activeReservations.push({
       hook,
@@ -269,6 +271,7 @@ function processRulesInjector(
     });
   }
   const contexts = [];
+  let deferredCount = 0;
 
   for (const rule of reservation.rules) {
     const key = `${sessionId}\0${rule.realPath}\0${rule.contentHash}`;
@@ -302,10 +305,12 @@ function processRulesInjector(
         context,
         legacyContext,
       });
+    } else {
+      deferredCount += 1;
     }
   }
 
-  return { decision: 'pass', contexts };
+  return { decision: 'pass', contexts, deferredCount };
 }
 
 function reportPersistenceFailure(error) {
@@ -338,13 +343,13 @@ function writeStderrAndWait(message) {
   });
 }
 
-async function reportStdoutFailure(error) {
+export async function reportStdoutFailure(error) {
   await writeStderrAndWait(
     `[post-tool-rules-injector] stdout delivery failed; rules were not committed and remain eligible for retry: ${errorDetail(error)}\n`,
   );
 }
 
-function releaseReservations(activeReservations) {
+export function releaseReservations(activeReservations, deadlineAt) {
   const released = new Set();
   for (const reservation of activeReservations) {
     const key = `${reservation.sessionId}\0${reservation.reservationId}`;
@@ -354,6 +359,7 @@ function releaseReservations(activeReservations) {
       reservation.hook.releaseReservation(
         reservation.sessionId,
         reservation.reservationId,
+        deadlineAt,
       );
     } catch (error) {
       try {
@@ -365,6 +371,53 @@ function releaseReservations(activeReservations) {
       }
     }
   }
+}
+
+export async function prepareRulesInjector(deliveryAbort, { deadlineAt: requestedDeadline } = {}) {
+  const runtimeBase = join(__dirname, '..');
+  const mod = await import(
+    pathToFileURL(join(runtimeBase, 'dist', 'hooks', 'rules-injector', 'index.js')).href
+  );
+  const { createRulesInjectorHook } = mod;
+  if (typeof createRulesInjectorHook !== 'function') {
+    throw new TypeError('Rules injector processor export is unavailable.');
+  }
+
+  const hostDeadline = hostDeliveryDeadlineAt();
+  const deadlineAt = Number.isSafeInteger(requestedDeadline) && requestedDeadline > 0
+    ? Math.min(requestedDeadline, hostDeadline ?? requestedDeadline)
+    : hostDeadline;
+  const requiresStorageInitialization =
+    process.env[HOST_DELIVERY_ACK_ENV] === '1';
+  const storageInitializationPromise = (
+    requiresStorageInitialization
+    && typeof mod.initializeRulesStorage === 'function'
+  )
+    ? mod.initializeRulesStorage({
+        deadlineAt,
+        signal: deliveryAbort.signal,
+        onIdentityProbeSpawn(pid) {
+          deliveryAbort.reportChildProcess('identity-probe', pid);
+        },
+      })
+    : Promise.resolve(false);
+  const storageInitialization = Promise.resolve(
+    storageInitializationPromise,
+  ).then(
+    (initialized) => ({ error: undefined, initialized }),
+    (error) => ({ error, initialized: false }),
+  );
+  const sanitize = await loadContextText();
+  const initialized = await storageInitialization;
+  if (initialized.error !== undefined) throw initialized.error;
+  if (requiresStorageInitialization && initialized.initialized !== true) {
+    throw new Error('rules storage process identity initialization was unavailable');
+  }
+  await deliveryAbort.throwIfAborted();
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+    throw new Error('runner host-delivery deadline elapsed during rules initialization');
+  }
+  return { createRulesInjectorHook, sanitize, deadlineAt };
 }
 
 async function main() {
@@ -390,55 +443,22 @@ async function main() {
     close() {},
   };
   const activeReservations = [];
+  const deliveryDeadline = hostDeliveryDeadlineAt();
+  const rulesDeadline = deliveryDeadline === undefined
+    ? undefined
+    : deliveryDeadline - RULES_DELIVERY_RESERVE_MS;
   try {
+    const inputPromise = readStdin();
     deliveryAbort = await observeHostDeliveryAbort();
-    const runtimeBase = join(__dirname, '..');
-    const mod = await import(
-      pathToFileURL(join(runtimeBase, 'dist', 'hooks', 'rules-injector', 'index.js')).href
-    );
-    const { createRulesInjectorHook } = mod;
-    if (typeof createRulesInjectorHook !== 'function') {
-      throw new TypeError('Rules injector processor export is unavailable.');
-    }
-
-    const deadlineAt = hostDeliveryDeadlineAt();
-    const requiresStorageInitialization =
-      process.env[HOST_DELIVERY_ACK_ENV] === '1';
-    const storageInitializationPromise = (
-      requiresStorageInitialization
-      && typeof mod.initializeRulesStorage === 'function'
-    )
-      ? mod.initializeRulesStorage({
-          deadlineAt,
-          signal: deliveryAbort.signal,
-          onIdentityProbeSpawn(pid) {
-            deliveryAbort.reportChildProcess('identity-probe', pid);
-          },
-        })
-      : Promise.resolve(false);
-    const storageInitialization = Promise.resolve(
-      storageInitializationPromise,
-    ).then(
-      (initialized) => ({ error: undefined, initialized }),
-      (error) => ({ error, initialized: false }),
+    const preparation = prepareRulesInjector(deliveryAbort, { deadlineAt: rulesDeadline }).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
     );
     const runtime = loadHookRuntime();
-    const input = await readStdin();
-    const sanitize = await loadContextText();
-    const initialized = await storageInitialization;
-    if (initialized.error !== undefined) throw initialized.error;
-    if (
-      requiresStorageInitialization
-      && initialized.initialized !== true
-    ) {
-      throw new Error(
-        'rules storage process identity initialization was unavailable',
-      );
-    }
-    await deliveryAbort.throwIfAborted();
-    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-      throw new Error('runner host-delivery deadline elapsed during rules initialization');
-    }
+    const input = await inputPromise;
+    const prepared = await preparation;
+    if (prepared.error !== undefined) throw prepared.error;
+    const { createRulesInjectorHook, sanitize, deadlineAt } = prepared.value;
     const emittedDeliveries = [];
     const emittedContexts = [];
     const stagedKeys = new Set();
@@ -458,6 +478,7 @@ async function main() {
           emittedContexts,
           stagedKeys,
           sanitize,
+          deadlineAt,
         );
       },
     );
@@ -483,35 +504,42 @@ async function main() {
       await deliveryAbort.throwIfAborted();
       await writeStdoutAndWait(output);
     } catch (error) {
-      releaseReservations(activeReservations);
+      releaseReservations(activeReservations, deliveryDeadline);
       await reportStdoutFailure(error);
       return;
     }
 
-    for (const reservation of activeReservations) {
-      const rules = deliveredRecords
-        .filter(
-          (delivery) =>
-            delivery.reservationId === reservation.reservationId
-            && delivery.sessionId === reservation.sessionId,
-        )
-        .map((delivery) => delivery.rule);
-      try {
-        reservation.hook.commitReservation(
-          reservation.sessionId,
-          reservation.reservationId,
-          rules,
-        );
-      } catch (error) {
-        reportPersistenceFailure(error);
-      }
-    }
+    commitReservations(activeReservations, deliveredRecords, deliveryDeadline);
   } catch (error) {
-    releaseReservations(activeReservations);
+    releaseReservations(activeReservations, deliveryDeadline);
     surfaceOptionalHookFailure(error, { hookName: 'post-tool-rules-injector' });
   } finally {
     deliveryAbort.close();
   }
 }
 
-main();
+export function commitReservations(activeReservations, deliveredRecords, deadlineAt) {
+  for (const reservation of activeReservations) {
+    const rules = deliveredRecords
+      .filter(
+        (delivery) =>
+          delivery.reservationId === reservation.reservationId
+          && delivery.sessionId === reservation.sessionId,
+      )
+      .map((delivery) => delivery.rule);
+    try {
+      reservation.hook.commitReservation(
+        reservation.sessionId,
+        reservation.reservationId,
+        rules,
+        deadlineAt,
+      );
+    } catch (error) {
+      reportPersistenceFailure(error);
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

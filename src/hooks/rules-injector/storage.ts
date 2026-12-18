@@ -185,6 +185,7 @@ function writeStateUnlocked(state: RulesState): void {
 function withRulesStateLock<T>(
   sessionId: string,
   callback: () => T,
+  deadlineAt?: number,
 ): T {
   const statePath = getStoragePath(sessionId);
   return withFileLockSync(
@@ -193,6 +194,7 @@ function withRulesStateLock<T>(
     {
       timeoutMs: RULES_LOCK_TIMEOUT_MS,
       retryDelayMs: RULES_LOCK_RETRY_DELAY_MS,
+      deadlineAt,
     },
   );
 }
@@ -207,6 +209,7 @@ function identityKey(rule: {
 export function reserveInjectedRules(
   sessionId: string,
   candidates: readonly PlannedRuleToInject[],
+  deadlineAt?: number,
 ): RulesInjectionReservation {
   if (candidates.length === 0) return { rules: [] };
 
@@ -257,13 +260,14 @@ export function reserveInjectedRules(
       reservationId,
       rules: reservedRules,
     };
-  });
+  }, deadlineAt);
 }
 
 export function commitInjectedRuleReservation(
   sessionId: string,
   reservationId: string,
   deliveredRules: readonly PlannedRuleToInject[],
+  deadlineAt?: number,
 ): void {
   withRulesStateLock(sessionId, () => {
     const state = readStateUnlocked(sessionId, true);
@@ -291,12 +295,13 @@ export function commitInjectedRuleReservation(
 
     state.reservations.splice(reservationIndex, 1);
     writeStateUnlocked(state);
-  });
+  }, deadlineAt);
 }
 
 export function releaseInjectedRuleReservation(
   sessionId: string,
   reservationId: string,
+  deadlineAt?: number,
 ): void {
   withRulesStateLock(sessionId, () => {
     const state = readStateUnlocked(sessionId, true);
@@ -308,7 +313,7 @@ export function releaseInjectedRuleReservation(
     if (state.reservations.length !== before || pruned) {
       writeStateUnlocked(state);
     }
-  });
+  }, deadlineAt);
 }
 
 export function loadInjectedRules(sessionId: string): {

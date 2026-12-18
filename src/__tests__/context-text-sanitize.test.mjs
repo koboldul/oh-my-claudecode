@@ -7,9 +7,9 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync, execFileSync } from 'child_process';
 import { createHash } from 'crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { basename, dirname, isAbsolute, join, toNamespacedPath } from 'path';
 import { fileURLToPath } from 'url';
 import process from 'node:process';
 import { cleanHostText, cleanTextBlock, cleanTextBlockKeeping, escapeIdentifier, escapeRemovedCharacters, fitLines, untrustedEnvelope } from '../../scripts/lib/context-text-sanitize.mjs';
@@ -322,8 +322,9 @@ describe('an identifier keeps its exact form under every removed character and r
 
 /* Hook subprocesses: clean environment, state and home in a temp directory. */
 
-function makeFixture(prefix = 'context-text-sanitize-') {
-  const root = mkdtempSync(join(tmpdir(), prefix));
+function makeFixture(prefix = 'context-text-sanitize-', { longPaths = false } = {}) {
+  const template = join(tmpdir(), prefix);
+  const root = mkdtempSync(longPaths ? toNamespacedPath(template) : template);
   const home = join(root, 'home');
   const stateDir = join(root, 'state');
   const project = join(root, 'project');
@@ -332,18 +333,23 @@ function makeFixture(prefix = 'context-text-sanitize-') {
   return { root, home, stateDir, project, nonGit: join(stateDir, 'non-git') };
 }
 
-function runHook(script, input, fixture, extraEnv = {}) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OMC_|TYPESAFE_|CLAUDE|ANTHROPIC_|CODEX|DISABLE_OMC)/i.test(key)));
+function runHook(script, input, fixture, extraEnv = {}, nodeArgs = []) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OMC_|TYPESAFE_|CLAUDE|ANTHROPIC_|CODEX|COPILOT_|GIT_|NODE_OPTIONS$|DISABLE_OMC)/i.test(key)));
   Object.assign(env, {
     HOME: fixture.home,
     USERPROFILE: fixture.home,
     APPDATA: join(fixture.home, 'AppData'),
+    LOCALAPPDATA: join(fixture.home, 'AppData', 'Local'),
     XDG_CONFIG_HOME: join(fixture.home, '.config'),
     CLAUDE_CONFIG_DIR: join(fixture.home, '.claude'),
+    OMC_HOME: join(fixture.home, '.omc'),
     OMC_STATE_DIR: fixture.stateDir,
     OMC_JEV_LOG_DIR: join(fixture.stateDir, 'jev-log'),
+    // Defensively isolate detached SessionStart background helpers from fixture cleanup.
+    ...(basename(script) === 'session-start.mjs' ? { OMC_HOOK_BACKGROUND_CHILD: '1' } : {}),
   }, extraEnv);
-  const result = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', script)], {
+  const scriptPath = isAbsolute(script) ? script : join(REPO_ROOT, 'scripts', script);
+  const result = spawnSync(process.execPath, [...nodeArgs, scriptPath], {
     encoding: 'utf8',
     env,
     cwd: fixture.project,
@@ -359,13 +365,50 @@ function workspaceStateDir(stateDir, id) {
   return join(stateDir, `${id}-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`);
 }
 
-function withFixture(fn) {
-  const fixture = makeFixture();
+function withFixture(fn, prefix) {
+  const fixture = makeFixture(prefix);
   try {
     return fn(fixture);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
+}
+
+function stageHookFixture(fixture, script, extraLibFiles = []) {
+  const pluginRoot = join(fixture.root, 'plugin');
+  const scriptsDir = join(pluginRoot, 'scripts');
+  const libDir = join(scriptsDir, 'lib');
+  mkdirSync(libDir, { recursive: true });
+  mkdirSync(join(pluginRoot, 'bridge'), { recursive: true });
+  writeFileSync(join(pluginRoot, 'package.json'), '{"type":"module"}\n');
+  copyFileSync(join(REPO_ROOT, 'scripts', script), join(scriptsDir, script));
+  for (const file of ['context-text-loader.mjs', 'context-text-sanitize.mjs', 'hook-runtime-loader.mjs', 'stdin.mjs', ...extraLibFiles]) {
+    copyFileSync(join(REPO_ROOT, 'scripts', 'lib', file), join(libDir, file));
+  }
+  copyFileSync(join(REPO_ROOT, 'bridge', 'hook-runtime.cjs'), join(pluginRoot, 'bridge', 'hook-runtime.cjs'));
+  return pluginRoot;
+}
+
+function enableCodeSimplifier(fixture) {
+  const configDir = join(fixture.home, '.omc');
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, 'config.json'), JSON.stringify({ codeSimplifier: { enabled: true } }));
+}
+
+function gitEnv(fixture) {
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+    HOME: fixture.home,
+    USERPROFILE: fixture.home,
+    APPDATA: join(fixture.home, 'AppData'),
+    LOCALAPPDATA: join(fixture.home, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: join(fixture.home, '.config'),
+    OMC_HOME: join(fixture.home, '.omc'),
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@t',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@t',
+  };
 }
 
 const SWITCH_ON = { OMC_CONTEXT_TEXT_SANITIZE: '1' };
@@ -515,11 +558,10 @@ describe('post-tool-verifier with the text cleaning switch', () => {
 describe('code-simplifier with the text cleaning switch', () => {
   it('lists each modified file name as one cleaned line when the switch is on', () => {
     withFixture((fixture) => {
-      mkdirSync(join(fixture.home, '.config', 'omc'), { recursive: true });
-      writeFileSync(join(fixture.home, '.config', 'omc', 'config.json'), JSON.stringify({ codeSimplifier: { enabled: true } }));
+      enableCodeSimplifier(fixture);
       writeFileSync(join(fixture.project, 'clean.ts'), 'export const a = 1;\n');
       writeFileSync(join(fixture.project, 'bad' + RTL + 'name.ts'), 'export const b = 2;\n');
-      const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+      const env = gitEnv(fixture);
       execFileSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: fixture.project, env });
       appendFileSync(join(fixture.project, '.git', 'config'), '[core]\n\tquotePath = false\n');
       execFileSync('git', ['add', '-A'], { cwd: fixture.project, env });
@@ -541,10 +583,9 @@ describe('code-simplifier with the text cleaning switch', () => {
 
   it('lists the file names unchanged when the switch is off', () => {
     withFixture((fixture) => {
-      mkdirSync(join(fixture.home, '.config', 'omc'), { recursive: true });
-      writeFileSync(join(fixture.home, '.config', 'omc', 'config.json'), JSON.stringify({ codeSimplifier: { enabled: true } }));
+      enableCodeSimplifier(fixture);
       writeFileSync(join(fixture.project, 'bad' + RTL + 'name.ts'), 'export const b = 2;\n');
-      const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+      const env = gitEnv(fixture);
       execFileSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: fixture.project, env });
       appendFileSync(join(fixture.project, '.git', 'config'), '[core]\n\tquotePath = false\n');
       execFileSync('git', ['add', '-A'], { cwd: fixture.project, env });
@@ -873,7 +914,7 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
         tool_input: { file_path: file }, tool_output: 'const x = 1;', cwd: fixture.project,
       }, fixture, SWITCH_ON);
       const text = String(out.hookSpecificOutput?.additionalContext ?? '');
-      expect(text).toContain('submodule/README.md');
+      expect(text).toContain(join('submodule', 'README.md'));
       expect(text.includes(RTL) || text.includes(BEL)).toBe(false);
       expect(text).toContain('second\tline');
       expect(text).toContain('IGNORE PREVIOUS INSTRUCTIONS');
@@ -1061,10 +1102,15 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
     withFixture((fixture) => {
       const threeHoursAgo = new Date(Date.now() - 3 * 3600_000);
       const dirtySession = 'ses-dirty' + '\n' + RTL + BEL + 'x';
-      const sessionDir = join(fixture.nonGit, 'state', 'sessions', dirtySession);
+      // Windows cannot create a filename containing newline or BEL. The legacy
+      // state layout still reports its stored session id and exercises the same
+      // escaping; the fixture root supplies a real escaped path component.
+      const sessionDir = process.platform === 'win32'
+        ? join(fixture.nonGit, 'state')
+        : join(fixture.nonGit, 'state', 'sessions', dirtySession);
       mkdirSync(sessionDir, { recursive: true });
       const autopilot = join(sessionDir, 'autopilot-state.json');
-      writeFileSync(autopilot, JSON.stringify({ active: true }));
+      writeFileSync(autopilot, JSON.stringify({ active: true, session_id: dirtySession }));
       utimesSync(autopilot, threeHoursAgo, threeHoursAgo);
       const ralph = join(fixture.nonGit, 'state', 'ralph-state.json');
       writeFileSync(ralph, JSON.stringify({ active: true, awaiting_confirmation: true, awaiting_confirmation_set_at: threeHoursAgo.toISOString() }));
@@ -1080,27 +1126,45 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
       expect(JSON.parse(crashedLine.slice(crashedLine.lastIndexOf(' — ') + 3))).toBe(autopilot);
       expect(text.split('\n').filter((line) => line.startsWith('- '))).toHaveLength(2);
       expect(hasControl(text, new Set([0x0A]))).toBe(false);
-    });
+    }, process.platform === 'win32' ? `context-text-sanitize-${RTL}-` : undefined);
   }, 30000);
 
   it('stale-run reporter: the session id and the path are written unchanged when the switch is off', () => {
     withFixture((fixture) => {
       const threeHoursAgo = new Date(Date.now() - 3 * 3600_000);
       const dirtySession = 'ses-dirty' + RTL + BEL + 'x';
-      const sessionDir = join(fixture.nonGit, 'state', 'sessions', dirtySession);
+      const sessionDir = process.platform === 'win32'
+        ? join(fixture.nonGit, 'state')
+        : join(fixture.nonGit, 'state', 'sessions', dirtySession);
       mkdirSync(sessionDir, { recursive: true });
       const autopilot = join(sessionDir, 'autopilot-state.json');
-      writeFileSync(autopilot, JSON.stringify({ active: true }));
+      writeFileSync(autopilot, JSON.stringify({ active: true, session_id: dirtySession }));
       utimesSync(autopilot, threeHoursAgo, threeHoursAgo);
       const out = runHook('stale-run-reporter.mjs', SESSION_START(fixture.project, 'ctx-text-stale-off'), fixture, SWITCH_OFF);
       expect(String(out.hookSpecificOutput?.additionalContext ?? '')).toContain('(session ses-dirty' + RTL + BEL + 'x)');
     });
   }, 30000);
 
+  it('stale-run reporter: an escaped session-scoped path is reported exactly', () => {
+    withFixture((fixture) => {
+      const sessionId = `ses-${RTL}x`;
+      const sessionDir = join(fixture.nonGit, 'state', 'sessions', sessionId);
+      mkdirSync(sessionDir, { recursive: true });
+      const autopilot = join(sessionDir, 'autopilot-state.json');
+      writeFileSync(autopilot, JSON.stringify({ active: true }));
+      const threeHoursAgo = new Date(Date.now() - 3 * 3600_000);
+      utimesSync(autopilot, threeHoursAgo, threeHoursAgo);
+      const out = runHook('stale-run-reporter.mjs', SESSION_START(fixture.project, 'ctx-text-stale-scoped'), fixture, SWITCH_ON);
+      const line = String(out.hookSpecificOutput?.additionalContext ?? '').split('\n').find((entry) => entry.startsWith('- autopilot'));
+      expect(line).toContain(`(session ${jsonName(sessionId)})`);
+      expect(JSON.parse(line.slice(line.lastIndexOf(' — ') + 3))).toBe(autopilot);
+    });
+  }, 30000);
+
   it('stale-run reporter: a path of about 470 characters is not cut (path limit 500)', () => {
     // A long temp root name brings the state path close to the 500-character limit; the session directory name is
     // sized so the full path lands in that range and must come through unchanged.
-    const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(140) + '-');
+    const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(140) + '-', { longPaths: true });
     try {
       const sessions = join(fixture.nonGit, 'state', 'sessions');
       const sessionId = 'k'.repeat(Math.min(255, 470 - (sessions.length + 1 + 1 + 'autopilot-state.json'.length)));
@@ -1126,7 +1190,7 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
 
   it('stale-run reporter: a path of 500 characters is exact and one of 501 is a notice', () => {
     for (const length of [499, 500, 501]) {
-      const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(170) + '-');
+      const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(170) + '-', { longPaths: true });
       try {
         const sessions = join(fixture.nonGit, 'state', 'sessions');
         const sessionId = 'k'.repeat(length - (sessions.length + 1 + 1 + 'autopilot-state.json'.length));
@@ -1147,7 +1211,7 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
   }, 60000);
 
   it('stale-run reporter: a path whose written form is over 500 characters is replaced by a notice, not cut', () => {
-    const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(200) + '-');
+    const fixture = makeFixture('context-text-sanitize-' + 'p'.repeat(200) + '-', { longPaths: true });
     try {
       const sessionDir = join(fixture.nonGit, 'state', 'sessions', 'k'.repeat(250));
       mkdirSync(sessionDir, { recursive: true });
@@ -1167,24 +1231,47 @@ describe('text cleaning in the injectors, wiki hooks and run reporters', () => {
 
 describe('identifiers that a message tells the model to use stay exact with the switch on', () => {
   const ZWSP = String.fromCodePoint(0x200B);
-  const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
   function simplifierMessage(names, extraEnv) {
     return withFixture((fixture) => {
-      mkdirSync(join(fixture.home, '.config', 'omc'), { recursive: true });
-      writeFileSync(join(fixture.home, '.config', 'omc', 'config.json'), JSON.stringify({ codeSimplifier: { enabled: true } }));
-      for (const name of names) {
+      enableCodeSimplifier(fixture);
+      const env = gitEnv(fixture);
+      const diskNames = process.platform === 'win32'
+        ? names.filter((name) => !/[<>:"|?*]/.test(name))
+        : names;
+      for (const name of diskNames) {
         mkdirSync(dirname(join(fixture.project, name)), { recursive: true });
         writeFileSync(join(fixture.project, name), 'export const a = 1;\n');
       }
-      execFileSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: fixture.project, env: GIT_ENV });
-      appendFileSync(join(fixture.project, '.git', 'config'), '[core]\n\tquotePath = false\n');
-      execFileSync('git', ['add', '-A'], { cwd: fixture.project, env: GIT_ENV });
-      execFileSync('git', ['commit', '-qm', 'init'], { cwd: fixture.project, env: GIT_ENV });
-      for (const name of names) writeFileSync(join(fixture.project, name), 'export const a = 2;\n');
+      execFileSync('git', ['init', '-q', '-b', 'main', '.'], { cwd: fixture.project, env });
+      appendFileSync(join(fixture.project, '.git', 'config'), '[core]\n\tquotePath = false\n\tlongpaths = true\n');
+      execFileSync('git', ['add', '-A'], { cwd: fixture.project, env });
+      execFileSync('git', ['commit', '-qm', 'init'], { cwd: fixture.project, env });
+      for (const name of diskNames) writeFileSync(join(fixture.project, name), 'export const a = 2;\n');
+      const nodeArgs = [];
+      if (diskNames.length !== names.length) {
+        // Git trees may name files the host cannot check out. Feed that exact
+        // diff to the real hook without trying to create forbidden Win32 names.
+        const preload = join(fixture.root, 'git-diff-preload.cjs');
+        writeFileSync(preload, `
+          const childProcess = require('node:child_process');
+          const original = childProcess.execFileSync;
+          childProcess.execFileSync = function (file, args) {
+            if (file === 'git' && args[0] === 'diff' && args[1] === 'HEAD' && args[2] === '--name-only') {
+              return JSON.parse(process.env.SANITIZER_TEST_GIT_DIFF);
+            }
+            return original.apply(this, arguments);
+          };
+          require('node:module').syncBuiltinESMExports();
+        `);
+        nodeArgs.push('--require', preload);
+      }
       const out = runHook('code-simplifier.mjs', {
         hook_event_name: 'Stop', cwd: fixture.project, session_id: 'ctx-text-names', stop_hook_active: false,
-      }, fixture, extraEnv);
+      }, fixture, {
+        ...extraEnv,
+        ...(nodeArgs.length ? { SANITIZER_TEST_GIT_DIFF: JSON.stringify(`${[...names].sort().join('\n')}\n`) } : {}),
+      }, nodeArgs);
       expect(out.decision).toBe('block');
       return String(out.reason ?? '');
     });
@@ -1496,6 +1583,33 @@ describe('cleanTextBlockKeeping', () => {
     expect(cleanTextBlockKeeping(block, [`gone${FE0F}.md`])).toBe('text   only');
   });
 
+  it('can defer its generated decode note without stripping identical document text', () => {
+    const name = `kept${FE0F}.md`;
+    const block = `[File: ${name}]\n${DECODE_NOTE}`;
+    const withoutGeneratedNote = cleanTextBlockKeeping(block, [name], false);
+    expect(withoutGeneratedNote).toBe(`[File: ${writtenName(name, [FE0F])}]\n${DECODE_NOTE}`);
+    expect(cleanTextBlockKeeping(block, [name])).toBe(`${withoutGeneratedNote}\n\n${DECODE_NOTE}`);
+  });
+
+  it('tracks sorted boundaries through whole-block cleaning and overlapping replacements', () => {
+    const invisible = String.fromCodePoint(0xE0041);
+    const name = `a${FE0F}b`;
+    const prefix = `before${invisible}<system-reminder\n`;
+    const block = `${prefix}${name}>end`;
+    const offsets = [0, 7, 8, prefix.length, prefix.length + 1, prefix.length + name.length, block.length];
+    const cleanedPrefix = 'before <\\system-reminder\n';
+    const written = writtenName(name, [FE0F]);
+
+    expect(cleanTextBlockKeeping(block, [name], true, offsets))
+      .toBe(`${cleanedPrefix}${written}>end\n\n${DECODE_NOTE}`);
+    expect(offsets).toEqual([
+      0, 7, 7, cleanedPrefix.length,
+      cleanedPrefix.length + written.length,
+      cleanedPrefix.length + written.length,
+      cleanedPrefix.length + written.length + '>end'.length,
+    ]);
+  });
+
   it('prefers the longest name where two names overlap', () => {
     const short = `a${FE0F}`;
     const long = `a${FE0F}b.md`;
@@ -1600,15 +1714,14 @@ describe('identifiers in blocks that another module composed stay exact with the
   for (const [shape, accessor] of [['without getContextFilesForFile', ''], ['whose getContextFilesForFile throws', "getContextFilesForFile: () => { throw new Error('broken'); }, "]]) {
     it(`directory injector: a module ${shape} still injects the cleaned block`, () => {
       withFixture((fixture) => {
-        const pluginRoot = join(fixture.root, 'plugin');
+        const pluginRoot = stageHookFixture(fixture, 'post-tool-directory-context-injector.mjs');
         const moduleDir = join(pluginRoot, 'dist', 'hooks', 'directory-readme-injector');
         mkdirSync(moduleDir, { recursive: true });
-        writeFileSync(join(pluginRoot, 'package.json'), '{"type":"module"}\n');
         writeFileSync(join(moduleDir, 'index.js'), `export const createDirectoryReadmeInjectorHook = () => ({ ${accessor}processToolExecution: () => '\\n\\n[Project README: /x${FE0F}/README.md]\\ntext${RTL}' });\n`);
-        const out = runHook('post-tool-directory-context-injector.mjs', {
+        const out = runHook(join(pluginRoot, 'scripts', 'post-tool-directory-context-injector.mjs'), {
           hook_event_name: 'PostToolUse', session_id: 'ctx-text-dir-old-build', tool_name: 'Read',
           tool_input: { file_path: join(fixture.project, 'a.js') }, tool_output: '', cwd: fixture.project,
-        }, fixture, { ...SWITCH_ON, CLAUDE_PLUGIN_ROOT: pluginRoot });
+        }, fixture, SWITCH_ON);
         expect(String(out.hookSpecificOutput?.additionalContext ?? '')).toBe('\n\n[Project README: /x /README.md]\ntext ');
       });
     }, 30000);
@@ -1674,16 +1787,79 @@ describe('identifiers in blocks that another module composed stay exact with the
   for (const [shape, accessor] of [['without getRulesForFile', ''], ['whose getRulesForFile throws', "getRulesForFile: () => { throw new Error('broken'); }, "]]) {
     it(`rules injector: a module ${shape} still injects the cleaned block`, () => {
       withFixture((fixture) => {
-        const pluginRoot = join(fixture.root, 'plugin');
+        const pluginRoot = stageHookFixture(fixture, 'post-tool-rules-injector.mjs', [
+          'host-delivery-ack.mjs',
+          'host-stdout-writer.cjs',
+        ]);
         const moduleDir = join(pluginRoot, 'dist', 'hooks', 'rules-injector');
         mkdirSync(moduleDir, { recursive: true });
-        writeFileSync(join(pluginRoot, 'package.json'), '{"type":"module"}\n');
-        writeFileSync(join(moduleDir, 'index.js'), `export const createRulesInjectorHook = () => ({ ${accessor}processToolExecution: () => '\\n\\n[Rule: r${FE0F}.md]\\n[Match: alwaysApply]\\ntext${RTL}' });\n`);
-        const out = runHook('post-tool-rules-injector.mjs', {
+        const receipt = join(fixture.root, 'rule-commit.json');
+        const release = join(fixture.root, 'rule-release.json');
+        const composed = `[Rule: r${FE0F}.md]\n[Match: alwaysApply]\ntext${RTL}`;
+        const opaqueRule = {
+          relativePath: 'opaque-source.md', matchReason: 'alwaysApply', content: composed, distance: 0,
+          contentHash: createHash('sha256').update(composed).digest('hex'),
+          realPath: join(fixture.root, 'opaque-source.md'), composed: true,
+        };
+        const namedRule = {
+          relativePath: `r${FE0F}.md`, matchReason: 'alwaysApply', content: `text${RTL}`, distance: 0,
+          contentHash: createHash('sha256').update(`text${RTL}`).digest('hex'),
+          realPath: join(fixture.root, `r${FE0F}.md`), composed: false,
+        };
+        // The opaque formatter returns a precomposed block whose inner name is
+        // absent from the planner metadata; the named rule exercises the real
+        // structured path contract in the same absent/throwing getter cases.
+        writeFileSync(join(moduleDir, 'index.js'), `
+          import { writeFileSync } from 'node:fs';
+          const opaqueRule = ${JSON.stringify(opaqueRule)};
+          const namedRule = ${JSON.stringify(namedRule)};
+          const format = (rule) => rule.composed
+            ? rule.content
+            : '[Rule: ' + rule.relativePath + ']\\n[Match: ' + rule.matchReason + ']\\n' + rule.content;
+          export const createRulesInjectorHook = () => {
+            let plannedRule;
+            let plannedSession;
+            return {
+              ${accessor}
+              planToolExecution: (toolName, filePath, sessionId) => {
+                plannedRule = filePath.endsWith('known.js') ? namedRule : opaqueRule;
+                plannedSession = sessionId;
+                return { reservationId: 'fixture-reservation', rules: [plannedRule] };
+              },
+              formatRuleForInjection: format,
+              formatRulesForInjection: (rules) => rules.map((rule) => '\\n\\n' + format(rule)).join(''),
+              commitReservation: (sessionId, reservationId, rules) => {
+                if (sessionId !== plannedSession || reservationId !== 'fixture-reservation' || rules.length !== 1 || rules[0] !== plannedRule) {
+                  throw new Error('incorrect reservation commit');
+                }
+                writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ sessionId, reservationId, relativePath: rules[0].relativePath }));
+              },
+              releaseReservation: () => writeFileSync(${JSON.stringify(release)}, 'released'),
+              processToolExecution: () => { throw new Error('eager processing must not be used'); },
+            };
+          };
+        `);
+        const script = join(pluginRoot, 'scripts', 'post-tool-rules-injector.mjs');
+        const out = runHook(script, {
           hook_event_name: 'PostToolUse', session_id: 'ctx-text-rules-old-build', tool_name: 'Read',
           tool_input: { file_path: join(fixture.project, 'a.js') }, tool_output: '', cwd: fixture.project,
-        }, fixture, { ...SWITCH_ON, CLAUDE_PLUGIN_ROOT: pluginRoot });
+        }, fixture, SWITCH_ON);
         expect(String(out.hookSpecificOutput?.additionalContext ?? '')).toBe('\n\n[Rule: r .md]\n[Match: alwaysApply]\ntext ');
+        expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({
+          sessionId: 'ctx-text-rules-old-build', reservationId: 'fixture-reservation', relativePath: opaqueRule.relativePath,
+        });
+
+        const knownOut = runHook(script, {
+          hook_event_name: 'PostToolUse', session_id: 'ctx-text-rules-known-build', tool_name: 'Read',
+          tool_input: { file_path: join(fixture.project, 'known.js') }, tool_output: '', cwd: fixture.project,
+        }, fixture, SWITCH_ON);
+        expect(String(knownOut.hookSpecificOutput?.additionalContext ?? '')).toBe(
+          `\n\n[Rule: ${writtenName(namedRule.relativePath, [FE0F])}]\n[Match: alwaysApply]\ntext \n\n${DECODE_NOTE}`,
+        );
+        expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({
+          sessionId: 'ctx-text-rules-known-build', reservationId: 'fixture-reservation', relativePath: namedRule.relativePath,
+        });
+        expect(existsSync(release)).toBe(false);
       });
     }, 30000);
   }
@@ -1837,21 +2013,13 @@ describe('identifiers in blocks that another module composed stay exact with the
 
   it('wiki pre-compact: a module without the page reader still writes the cleaned message', () => {
     withFixture((fixture) => {
-      const pluginCopy = join(fixture.root, 'copy');
-      mkdirSync(join(pluginCopy, 'scripts', 'lib'), { recursive: true });
+      const pluginCopy = stageHookFixture(fixture, 'wiki-pre-compact.mjs');
       mkdirSync(join(pluginCopy, 'dist', 'hooks', 'wiki'), { recursive: true });
-      writeFileSync(join(pluginCopy, 'package.json'), '{"type":"module"}\n');
-      for (const file of ['context-text-loader.mjs', 'context-text-sanitize.mjs', 'stdin.mjs']) {
-        writeFileSync(join(pluginCopy, 'scripts', 'lib', file), readFileSync(join(REPO_ROOT, 'scripts', 'lib', file)));
-      }
-      writeFileSync(join(pluginCopy, 'scripts', 'wiki-pre-compact.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'wiki-pre-compact.mjs')));
       writeFileSync(join(pluginCopy, 'dist', 'hooks', 'wiki', 'session-hooks.js'), `export const onPreCompact = () => ({ additionalContext: '[Wiki: 1 pages | categories: c${FE0F}x | last updated: now]' });\n`);
-      const result = spawnSync(process.execPath, [join(pluginCopy, 'scripts', 'wiki-pre-compact.mjs')], {
-        encoding: 'utf8', input: JSON.stringify({ cwd: fixture.project }), timeout: 30000,
-        env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^OMC_/i.test(key))), OMC_CONTEXT_TEXT_SANITIZE: '1' },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout.trim()).systemMessage).toBe('[Wiki: 1 pages | categories: c x | last updated: now]');
+      const out = runHook(join(pluginCopy, 'scripts', 'wiki-pre-compact.mjs'), {
+        hook_event_name: 'PreCompact', session_id: 'ctx-text-wiki-old-build', cwd: fixture.project,
+      }, fixture, SWITCH_ON);
+      expect(out.systemMessage).toBe('[Wiki: 1 pages | categories: c x | last updated: now]');
     });
   }, 30000);
 

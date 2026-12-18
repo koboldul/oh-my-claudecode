@@ -190,8 +190,12 @@ function stageProductionPlugin(): void {
     join('lib', 'file-lock.js'),
     join('platform', 'index.js'),
     join('platform', 'process-utils.js'),
+    join('utils', 'cache-occupancy.js'),
     join('utils', 'config-dir.js'),
     join('utils', 'frontmatter.js'),
+    join('utils', 'paths.js'),
+    join('utils', 'plugin-cache-validation.js'),
+    join('utils', 'semver-compare.js'),
   ]) {
     copyDistFile(relativePath);
   }
@@ -430,6 +434,7 @@ function hookEnvironment(
     DISABLE_OMC: '',
     HOME: fixture.home,
     NODE_ENV: 'test',
+    OMC_HOME: join(fixture.home, '.omc'),
     OMC_HOST: fixture.host,
     OMC_QUIET: '0',
     OMC_RULES_STDOUT_FLUSH_TIMEOUT_MS: String(flushTimeoutMs),
@@ -615,6 +620,7 @@ function statePath(fixture: Fixture): string {
   return join(
     fixture.home,
     '.omc',
+    'state',
     'rules-injector',
     `${fixture.sessionId}.json`,
   );
@@ -712,10 +718,10 @@ async function expectInvocationComplete(
     expect(roles).toContain('generic-processor');
   }
   if (expectWriter && process.platform === 'win32') {
-    expect(roles).toContain('stdout-writer');
+    expect(roles, invocation.stderr).toContain('stdout-writer');
   }
   if (process.platform === 'win32') {
-    expect(roles).toContain('identity-probe');
+    expect(roles, invocation.stderr).toContain('identity-probe');
   }
 
   expect(existsSync(fixture.processReceiptDir)).toBe(true);
@@ -953,13 +959,13 @@ describe('run.cjs production rules delivery transaction', () => {
       readFileSync(join(pluginRoot, 'hooks', 'hooks.json'), 'utf8'),
     ) as {
       hooks: Record<string, Array<{
-        hooks?: Array<{ command?: string; timeout?: number }>;
+        hooks?: Array<{ command?: string; args?: string[]; timeout?: number }>;
       }>>;
     };
     const hook = manifest.hooks.PostToolUse
       .flatMap(({ hooks = [] }) => hooks)
-      .find(({ command = '' }) =>
-        command.includes('post-tool-rules-injector.mjs'),
+      .find(({ command = '', args = [] }) =>
+        [command, ...args].some((value) => value.includes('post-tool-rules-injector.mjs')),
       );
     expect(hook?.timeout).toBe(OUTER_TIMEOUT_MS / 1_000);
     expect(runnerModule.resolveGenericTimeoutMs({

@@ -291,8 +291,9 @@ export function parseWindowsProcessStartIdentity(
  */
 export function getProcessStartIdentitySync(
   pid: number,
+  deadlineAt?: number,
 ): ProcessStartIdentitySync {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (!Number.isInteger(pid) || pid <= 0 || isDeadlineExceeded(deadlineAt)) return null;
   if (
     process.env.OMC_TEST_EMERGENCY_PROCESS_START_UNKNOWN_PID === String(pid)
     || process.env.OMC_TEST_FILE_LOCK_PROCESS_START_UNKNOWN_PID === String(pid)
@@ -322,6 +323,8 @@ export function getProcessStartIdentitySync(
           : null;
     }
   } else if (process.platform === 'darwin') {
+    const timeoutMs = Math.floor(Math.min(1000, remainingDeadlineMs(deadlineAt) ?? 1000));
+    if (timeoutMs <= 0) return null;
     try {
       const stdout = execFileSync(
         'ps',
@@ -330,7 +333,7 @@ export function getProcessStartIdentitySync(
           encoding: 'utf8',
           env: { ...process.env, LC_ALL: 'C' },
           stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 1000,
+          timeout: timeoutMs,
           windowsHide: true,
         },
       );
@@ -340,16 +343,24 @@ export function getProcessStartIdentitySync(
       identity = isProcessAlive(pid) ? null : 'absent';
     }
   } else if (process.platform === 'win32') {
+    const timeoutMs = Math.floor(Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000));
+    if (timeoutMs <= 0) return null;
     if (pid === process.pid) {
-      const raw = processIdentityAuthority().readSelfSync(5000);
-      return raw ? canonicalSyncIdentityFromTicks(raw) ?? null : null;
+      const raw = processIdentityAuthority().readSelfSync(timeoutMs);
+      return raw && !isDeadlineExceeded(deadlineAt)
+        ? canonicalSyncIdentityFromTicks(raw) ?? null
+        : null;
     }
     const startedAt = process.hrtime.bigint();
-    const permit = processIdentityAuthority().acquireProbePermitSync(5000);
+    const permit = processIdentityAuthority().acquireProbePermitSync(timeoutMs);
     if (!permit) return null;
+    const remaining = () => Math.floor(Math.min(
+      timeoutMs - Number(process.hrtime.bigint() - startedAt) / 1_000_000,
+      remainingDeadlineMs(deadlineAt) ?? timeoutMs,
+    ));
     try {
-      const remaining = Math.floor(5000 - Number(process.hrtime.bigint() - startedAt) / 1_000_000);
-      if (remaining <= 0) return null;
+      const remainingMs = remaining();
+      if (remainingMs <= 0) return null;
       const stdout = execFileSync(
         'powershell',
         [
@@ -363,15 +374,15 @@ export function getProcessStartIdentitySync(
         {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: remaining,
+          timeout: remainingMs,
           windowsHide: true,
         },
       );
       identity = parseWindowsProcessStartIdentity(stdout) ?? null;
     } catch {
       try {
-        const remaining = Math.floor(5000 - Number(process.hrtime.bigint() - startedAt) / 1_000_000);
-        if (remaining <= 0) return null;
+        const remainingMs = remaining();
+        if (remainingMs <= 0) return null;
         const stdout = execFileSync(
           'wmic',
           [
@@ -385,7 +396,7 @@ export function getProcessStartIdentitySync(
           {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
-            timeout: Math.min(1000, remaining),
+            timeout: Math.min(1000, remainingMs),
             windowsHide: true,
           },
         );
@@ -398,6 +409,7 @@ export function getProcessStartIdentitySync(
     }
   }
 
+  if (isDeadlineExceeded(deadlineAt)) return null;
   if (
     pid === process.pid
     && process.platform !== 'win32'
@@ -433,11 +445,13 @@ export async function getProcessStartTime(pid: number, deadlineAt?: number): Pro
 }
 
 async function getProcessStartTimeWindows(pid: number, deadlineAt?: number): Promise<number | undefined> {
+  const timeoutMs = Math.floor(Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000));
+  if (timeoutMs <= 0) return undefined;
   try {
     const { stdout } = await execFileAsync('wmic', [
       'process', 'where', `ProcessId=${pid}`,
       'get', 'CreationDate', '/format:csv'
-    ], { timeout: Math.max(1, Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000)), windowsHide: true });
+    ], { timeout: timeoutMs, windowsHide: true });
 
     const wmicTime = parseWmicCreationDate(stdout);
     if (wmicTime !== undefined) return wmicTime;
@@ -459,6 +473,8 @@ function parseWmicCreationDate(stdout: string): number | undefined {
 }
 
 async function getProcessStartTimeWindowsPowerShellCim(pid: number, deadlineAt?: number): Promise<number | undefined> {
+  const timeoutMs = Math.floor(Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000));
+  if (timeoutMs <= 0) return undefined;
   try {
     const { stdout } = await execFileAsync(
       'powershell',
@@ -470,7 +486,7 @@ async function getProcessStartTimeWindowsPowerShellCim(pid: number, deadlineAt?:
           + 'if ($p -and $p.CreationDate) { '
           + '[System.Management.ManagementDateTimeConverter]::ToDmtfDateTime([datetime]$p.CreationDate) }'
       ],
-      { timeout: Math.max(1, Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000)), windowsHide: true }
+      { timeout: timeoutMs, windowsHide: true }
     );
     return parseWmicCreationDate(stdout);
   } catch {
@@ -479,6 +495,8 @@ async function getProcessStartTimeWindowsPowerShellCim(pid: number, deadlineAt?:
 }
 
 async function getProcessStartTimeWindowsPowerShellProcess(pid: number, deadlineAt?: number): Promise<number | undefined> {
+  const timeoutMs = Math.floor(Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000));
+  if (timeoutMs <= 0) return undefined;
   try {
     const { stdout } = await execFileAsync(
       'powershell',
@@ -490,7 +508,7 @@ async function getProcessStartTimeWindowsPowerShellProcess(pid: number, deadline
           + 'if ($p -and $p.StartTime) { '
           + '[System.Management.ManagementDateTimeConverter]::ToDmtfDateTime([datetime]$p.StartTime) }'
       ],
-      { timeout: Math.max(1, Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000)), windowsHide: true }
+      { timeout: timeoutMs, windowsHide: true }
     );
     return parseWmicCreationDate(stdout);
   } catch {
@@ -499,10 +517,12 @@ async function getProcessStartTimeWindowsPowerShellProcess(pid: number, deadline
 }
 
 async function getProcessStartTimeMacOS(pid: number, deadlineAt?: number): Promise<number | undefined> {
+  const timeoutMs = Math.floor(Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000));
+  if (timeoutMs <= 0) return undefined;
   try {
     const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
       env: { ...process.env, LC_ALL: 'C' },
-      timeout: Math.max(1, Math.min(5000, remainingDeadlineMs(deadlineAt) ?? 5000)),
+      timeout: timeoutMs,
       windowsHide: true
     });
     const date = new Date(stdout.trim());
@@ -809,7 +829,7 @@ export async function warmCurrentProcessStartIdentitySyncCache(
   if (isDeadlineExceeded(options.deadlineAt)) return false;
 
   if (process.platform !== 'win32') {
-    const identity = getProcessStartIdentitySync(process.pid);
+    const identity = getProcessStartIdentitySync(process.pid, options.deadlineAt);
     return identity !== null && identity !== 'absent';
   }
 
@@ -832,7 +852,7 @@ export async function getProcessStartIdentity(pid: number, deadlineAt?: number):
       : getProcessStartIdentityWindows(pid, deadlineAt);
   }
 
-  const synchronousIdentity = getProcessStartIdentitySync(pid);
+  const synchronousIdentity = getProcessStartIdentitySync(pid, deadlineAt);
   if (synchronousIdentity === 'absent') return null;
   if (synchronousIdentity !== null) return synchronousIdentity;
 
@@ -856,6 +876,7 @@ export async function isProcessIdentityLive(
   if (process.platform === 'win32') {
     if (!windowsProcessStartAuthority(expectedStartIdentity)) return 'unknown';
     const identity = await getProcessStartIdentity(pid, deadlineAt);
+    if (isDeadlineExceeded(deadlineAt)) return 'unknown';
     if (identity === null) return isProcessAlive(pid) ? 'unknown' : 'dead';
     const matches = windowsProcessStartIdentitiesMatch(
       identity,
@@ -878,6 +899,7 @@ export async function isProcessIdentityLive(
   }
 
   const identity = await getProcessStartIdentity(pid, deadlineAt);
+  if (isDeadlineExceeded(deadlineAt)) return 'unknown';
   if (identity === null) return isProcessAlive(pid) ? 'unknown' : 'dead';
   return identity === expected ? 'live' : 'mismatch';
 }

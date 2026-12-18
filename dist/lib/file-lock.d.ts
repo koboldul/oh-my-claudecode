@@ -32,11 +32,24 @@ export interface FileLockIdentity {
 export interface FileLockOptions {
     /** Maximum time (ms) to wait for lock acquisition. 0 = single attempt. Default: 0 */
     timeoutMs?: number;
+    /** Absolute deadline for acquisition and release; an expired release fails closed. */
+    deadlineAt?: number;
     /** Delay (ms) between retry attempts. Default: 50 */
     retryDelayMs?: number;
     /** Age (ms) after which a dead or PID-reused owner may be reaped. Default: 30000 */
     staleLockMs?: number;
 }
+/**
+ * Inspect or repair one legacy empty guard after the operator has stopped all
+ * users of its lock namespace. Quiescence cannot be established by this API.
+ */
+export declare function repairStaleEmptyGuardForMaintenance(lockPath: string, options?: {
+    repair?: boolean;
+    confirmQuiescent?: boolean;
+}): {
+    guardPath: string;
+    status: "candidate" | "repaired" | "confirmation-required" | "missing" | "not-regular" | "not-empty" | "not-stale" | "changed" | "busy";
+};
 /**
  * Derive the lock file path from a data file path.
  * e.g. /path/to/data.json -> /path/to/data.json.lock
@@ -53,7 +66,7 @@ export declare function acquireFileLockSync(lockPath: string, opts?: FileLockOpt
 /**
  * Release a previously acquired file lock (synchronous).
  */
-export declare function releaseFileLockSync(handle: FileLockHandle): void;
+export declare function releaseFileLockSync(handle: FileLockHandle, deadlineAt?: number): void;
 /**
  * Execute a function while holding an exclusive file lock (synchronous).
  *
@@ -75,7 +88,7 @@ export declare function acquireFileLock(lockPath: string, opts?: FileLockOptions
 /**
  * Release a previously acquired file lock (async-compatible, delegates to sync).
  */
-export declare function releaseFileLock(handle: FileLockHandle): void;
+export declare function releaseFileLock(handle: FileLockHandle, deadlineAt?: number): void;
 /**
  * Execute an async function while holding an exclusive file lock.
  *

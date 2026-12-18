@@ -24,15 +24,18 @@ function runHook(
 ) {
   const root = mkdtempSync(join(tmpdir(), 'project-memory-posttool-'));
   tempDirs.push(root);
-  mkdirSync(join(root, '.git'));
+  const git = spawnSync('git', ['init', '--quiet'], { cwd: root, encoding: 'utf8' });
+  expect(git.status, git.stderr).toBe(0);
   mkdirSync(join(root, '.omc'));
   mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
   const copiedScriptPath = join(root, 'scripts', 'project-memory-posttool.mjs');
   writeFileSync(copiedScriptPath, readFileSync(SCRIPT_PATH));
-  writeFileSync(
-    join(root, 'scripts', 'lib', 'stdin.mjs'),
-    readFileSync(join(process.cwd(), 'scripts', 'lib', 'stdin.mjs')),
-  );
+  for (const file of ['stdin.mjs', 'hook-runtime-loader.mjs']) {
+    writeFileSync(
+      join(root, 'scripts', 'lib', file),
+      readFileSync(join(process.cwd(), 'scripts', 'lib', file)),
+    );
+  }
   const memoryPath = join(root, '.omc', 'project-memory.json');
   const memory = JSON.stringify({
     version: '1.0.0',

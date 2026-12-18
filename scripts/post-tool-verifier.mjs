@@ -1212,7 +1212,7 @@ function describeCanonicalFailure(result) {
   return failures.length > 0 ? [...new Set(failures)].join('; ') : undefined;
 }
 
-async function processPostToolUse(data) {
+export async function processPostToolUse(data) {
   const toolName = data.toolName || '';
   const rawResponse = data.toolOutput ?? '';
   await setJevHookContext({ ...data, agent_type: data.agentName });
@@ -1324,6 +1324,10 @@ async function processPostToolUse(data) {
   return contextText ? contextText.cleanHookOutput(response) : response;
 }
 
+export async function initializePostToolVerifier() {
+  contextText = await loadContextText();
+}
+
 async function main() {
   if (HOOK_DISABLED) {
     console.log(JSON.stringify({ continue: true }));
@@ -1333,7 +1337,7 @@ async function main() {
   try {
     const runtime = loadHookRuntime();
     const input = await readStdin();
-    contextText = await loadContextText();
+    await initializePostToolVerifier();
     const result = await runtime.runHookJson(
       'post-tool-use',
       input,
@@ -1363,6 +1367,6 @@ async function main() {
 }
 
 // Only run when executed directly (not when imported for testing)
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

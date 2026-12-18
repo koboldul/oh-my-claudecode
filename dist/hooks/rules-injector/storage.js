@@ -121,17 +121,18 @@ function writeStateUnlocked(state) {
     };
     atomicWriteFileSync(filePath, JSON.stringify(storageData, null, 2));
 }
-function withRulesStateLock(sessionId, callback) {
+function withRulesStateLock(sessionId, callback, deadlineAt) {
     const statePath = getStoragePath(sessionId);
     return withFileLockSync(lockPathFor(statePath), callback, {
         timeoutMs: RULES_LOCK_TIMEOUT_MS,
         retryDelayMs: RULES_LOCK_RETRY_DELAY_MS,
+        deadlineAt,
     });
 }
 function identityKey(rule) {
     return `${rule.contentHash}\0${rule.realPath}`;
 }
-export function reserveInjectedRules(sessionId, candidates) {
+export function reserveInjectedRules(sessionId, candidates, deadlineAt) {
     if (candidates.length === 0)
         return { rules: [] };
     return withRulesStateLock(sessionId, () => {
@@ -176,9 +177,9 @@ export function reserveInjectedRules(sessionId, candidates) {
             reservationId,
             rules: reservedRules,
         };
-    });
+    }, deadlineAt);
 }
-export function commitInjectedRuleReservation(sessionId, reservationId, deliveredRules) {
+export function commitInjectedRuleReservation(sessionId, reservationId, deliveredRules, deadlineAt) {
     withRulesStateLock(sessionId, () => {
         const state = readStateUnlocked(sessionId, true);
         pruneExpiredReservations(state, Date.now(), reservationId);
@@ -197,9 +198,9 @@ export function commitInjectedRuleReservation(sessionId, reservationId, delivere
         }
         state.reservations.splice(reservationIndex, 1);
         writeStateUnlocked(state);
-    });
+    }, deadlineAt);
 }
-export function releaseInjectedRuleReservation(sessionId, reservationId) {
+export function releaseInjectedRuleReservation(sessionId, reservationId, deadlineAt) {
     withRulesStateLock(sessionId, () => {
         const state = readStateUnlocked(sessionId, true);
         const before = state.reservations.length;
@@ -208,7 +209,7 @@ export function releaseInjectedRuleReservation(sessionId, reservationId) {
         if (state.reservations.length !== before || pruned) {
             writeStateUnlocked(state);
         }
-    });
+    }, deadlineAt);
 }
 export function loadInjectedRules(sessionId) {
     const state = readStateUnlocked(sessionId, false);

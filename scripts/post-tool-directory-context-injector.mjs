@@ -49,11 +49,17 @@ function extractFilePath(toolInput) {
   return toolInput.file_path || toolInput.path || null;
 }
 
-async function processDirectoryContext(data) {
+export async function processDirectoryContext(
+  data,
+  { requireProcessor = false, onDelivery, excludedPaths } = {},
+) {
   if (HOOK_DISABLED) {
     return { continue: true };
   }
   if (!createDirectoryReadmeInjectorHook) {
+    if (requireProcessor) {
+      throw new Error('Directory context processor is unavailable.');
+    }
     return { continue: true, suppressOutput: true };
   }
 
@@ -68,11 +74,15 @@ async function processDirectoryContext(data) {
 
   const filePath = isAbsolute(rawPath) ? rawPath : join(cwd, rawPath);
   const hook = createDirectoryReadmeInjectorHook(cwd);
-  const contextText = hook.processToolExecution(
-    toolName,
-    filePath,
-    sessionId,
-  );
+  if (onDelivery && typeof hook.planToolExecution !== 'function') {
+    throw new TypeError('Directory context delivery planning is unavailable.');
+  }
+  const planned = onDelivery
+    ? hook.planToolExecution(toolName, filePath, sessionId, excludedPaths)
+    : null;
+  const contextText = planned
+    ? planned.context
+    : hook.processToolExecution(toolName, filePath, sessionId);
 
   if (!contextText) {
     return { continue: true, suppressOutput: true };
@@ -88,13 +98,49 @@ async function processDirectoryContext(data) {
     }
   }
 
+  let offset = 0;
+  const sections = planned?.sections.map(({ path, context }) => {
+    const marker = `: ${path}]\n`;
+    const markerStart = context.indexOf(marker);
+    const newline = context.indexOf('\n', context.search(/\S/));
+    const rawHeaderLength = markerStart >= 0
+      ? markerStart + marker.length
+      : newline < 0 ? context.length : newline + 1;
+    const hasBody = rawHeaderLength < context.length;
+    const headerEnd = offset + rawHeaderLength;
+    offset += context.length;
+    return { path, context, hasBody, headerEnd };
+  });
+  const headerEnds = sections?.map((section) => section.headerEnd);
+  const sectionContext = sections?.map((section) => section.context).join('');
+  const additionalContext = sections
+    ? sanitize
+      ? sanitize.cleanTextBlockKeeping(sectionContext, paths, true, headerEnds)
+      : sectionContext
+    : sanitize
+      ? sanitize.cleanTextBlockKeeping(contextText, paths)
+      : contextText;
+  if (planned) {
+    const leadingWhitespace = additionalContext.length - additionalContext.trimStart().length;
+    const trimmedLength = additionalContext.trim().length;
+    const deliveredSections = sections.map(({ path, hasBody }, index) => ({
+      path,
+      headerEnd: Math.min(trimmedLength, headerEnds[index] - leadingWhitespace),
+      hasBody,
+    }));
+    onDelivery({
+      context: additionalContext.trim(),
+      paths: planned.paths,
+      sections: deliveredSections,
+      commit: planned.commit,
+    });
+  }
+
   return {
     continue: true,
     hookSpecificOutput: {
       hookEventName: 'PostToolUse',
-      additionalContext: sanitize
-        ? sanitize.cleanTextBlockKeeping(contextText, paths)
-        : contextText,
+      additionalContext,
     },
   };
 }
@@ -137,4 +183,6 @@ async function main() {
   }
 }
 
-void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

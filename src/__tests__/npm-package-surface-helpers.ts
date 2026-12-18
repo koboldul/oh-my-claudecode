@@ -37,6 +37,8 @@ const PLUGIN_SCRIPT_RE = /(?:\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT)\/(sc
 type HookCommandConfig = {
   command?: string;
   args?: string[];
+  bash?: string;
+  powershell?: string;
 };
 
 type HooksJson = {
@@ -133,20 +135,30 @@ function listHookScriptEntries(): string[] {
   const hooksJson = JSON.parse(
     readFileSync(HOOKS_JSON_PATH, 'utf-8'),
   ) as HooksJson;
+  const copilotHooks = JSON.parse(
+    readFileSync(COPILOT_HOOKS_JSON_PATH, 'utf-8'),
+  ) as { hooks?: Record<string, HookCommandConfig[]> };
   const entries = new Set<string>(['scripts/run.cjs']);
+  const addHook = (hook: HookCommandConfig) => {
+    const texts = [hook.command, hook.bash, hook.powershell, ...(hook.args ?? [])];
+    for (const text of texts) {
+      if (typeof text !== 'string') continue;
+      for (const match of text.matchAll(PLUGIN_SCRIPT_RE)) {
+        entries.add(match[1]);
+      }
+    }
+  };
 
   for (const eventHooks of Object.values(hooksJson.hooks ?? {})) {
     for (const matcherEntry of eventHooks) {
       for (const hook of matcherEntry.hooks ?? []) {
-        const texts = [hook.command, ...(hook.args ?? [])];
-        for (const text of texts) {
-          if (typeof text !== 'string') continue;
-          for (const match of text.matchAll(PLUGIN_SCRIPT_RE)) {
-            entries.add(match[1]);
-          }
-        }
+        addHook(hook);
       }
     }
+  }
+
+  for (const eventHooks of Object.values(copilotHooks.hooks ?? {})) {
+    for (const hook of eventHooks) addHook(hook);
   }
 
   return [...entries].sort();

@@ -55,7 +55,7 @@ describe('PostToolUse directory-context injector registration (issue #4006)', ()
     });
     it('loads the hook from the built dist path the build emits', () => {
         const source = readFileSync(SCRIPT_PATH, 'utf-8');
-        expect(source).toContain("'dist', 'hooks', 'directory-readme-injector', 'index.js'");
+        expect(source).toMatch(/'dist',\s*'hooks',\s*'directory-readme-injector',\s*'index\.js'/);
         expect(source).toContain('createDirectoryReadmeInjectorHook');
     });
     it('continues without context when stdin is empty', () => {

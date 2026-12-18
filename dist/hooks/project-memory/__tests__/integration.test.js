@@ -11,15 +11,15 @@ import { loadProjectMemory, saveProjectMemory, getMemoryPath } from "../storage.
 import { learnFromToolOutput } from "../learner.js";
 describe("Project Memory Integration", () => {
     let tempDir;
-    let previousHome;
-    let previousUserProfile;
+    let previousDisableMultirepo;
     beforeEach(async () => {
         delete process.env.OMC_STATE_DIR;
-        tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "integration-test-"));
-        previousHome = process.env.HOME;
-        previousUserProfile = process.env.USERPROFILE;
-        process.env.HOME = tempDir;
-        process.env.USERPROFILE = tempDir;
+        previousDisableMultirepo = process.env.OMC_DISABLE_MULTIREPO;
+        delete process.env.OMC_DISABLE_MULTIREPO;
+        // Keep the worker HOME alive for cached identity lanes while isolating each project.
+        tempDir = await fs.mkdtemp(path.join(os.homedir(), "integration-test-"));
+        await fs.writeFile(path.join(tempDir, ".omc-workspace"), "");
+        expect(getMemoryPath(tempDir)).toBe(path.join(tempDir, ".omc", "project-memory.json"));
     });
     afterEach(async () => {
         delete process.env.OMC_STATE_DIR;
@@ -33,15 +33,11 @@ describe("Project Memory Integration", () => {
         contextCollector.clear("test-session-7");
         contextCollector.clear("test-session-8");
         contextCollector.clear("test-session-scope");
+        if (previousDisableMultirepo === undefined)
+            delete process.env.OMC_DISABLE_MULTIREPO;
+        else
+            process.env.OMC_DISABLE_MULTIREPO = previousDisableMultirepo;
         await fs.rm(tempDir, { recursive: true, force: true });
-        if (previousHome === undefined)
-            delete process.env.HOME;
-        else
-            process.env.HOME = previousHome;
-        if (previousUserProfile === undefined)
-            delete process.env.USERPROFILE;
-        else
-            process.env.USERPROFILE = previousUserProfile;
     });
     describe("End-to-end SessionStart flow", () => {
         it.each(["bun.lock", "bun.lockb"])("detects Bun scripts from %s", async (lockfile) => {

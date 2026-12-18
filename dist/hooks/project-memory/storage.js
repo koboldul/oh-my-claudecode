@@ -66,7 +66,10 @@ export async function saveProjectMemory(projectRoot, memory) {
     }
 }
 /** Default lock options for project memory operations */
-const MEMORY_LOCK_OPTS = { timeoutMs: 5000 };
+const MEMORY_LOCK_TIMEOUT_MS = 5000;
+const MEMORY_LOCK_OPTS = { timeoutMs: MEMORY_LOCK_TIMEOUT_MS };
+// Leave time to finish the write and release the lock before a hook is reaped.
+const MEMORY_LOCK_COMPLETION_RESERVE_MS = 300;
 /**
  * Execute an async function while holding an exclusive lock on the project memory file.
  * Prevents concurrent read-modify-write races across processes.
@@ -75,9 +78,21 @@ const MEMORY_LOCK_OPTS = { timeoutMs: 5000 };
  * @param fn Function to execute under lock
  * @returns The function's return value
  */
-export async function withProjectMemoryLock(projectRoot, fn) {
+export async function withProjectMemoryLock(projectRoot, fn, deadlineAt) {
     const memoryPath = getMemoryPath(projectRoot);
-    return withFileLock(lockPathFor(memoryPath), fn, MEMORY_LOCK_OPTS);
+    let options = MEMORY_LOCK_OPTS;
+    if (deadlineAt !== undefined) {
+        const remaining = Math.floor(deadlineAt - Date.now() - MEMORY_LOCK_COMPLETION_RESERVE_MS);
+        if (!Number.isFinite(remaining) || remaining <= 0) {
+            throw new Error('Project memory lock deadline elapsed before acquisition');
+        }
+        options = {
+            ...MEMORY_LOCK_OPTS,
+            timeoutMs: Math.min(MEMORY_LOCK_TIMEOUT_MS, remaining),
+            deadlineAt,
+        };
+    }
+    return withFileLock(lockPathFor(memoryPath), fn, options);
 }
 /**
  * Check if the memory cache is stale and should be rescanned

@@ -71,6 +71,18 @@ describe('file-lock', () => {
     };
   }
 
+  function differentComparableStartIdentity(identity: string | null): string {
+    if (!identity || identity === 'absent') {
+      throw new Error('current process identity unavailable');
+    }
+    const windows = /^(windows-dmtf-us|ticks):(\d+)$/.exec(identity);
+    if (windows) {
+      const value = BigInt(windows[2]!);
+      return `${windows[1]}:${value === 1n ? value + 1n : value - 1n}`;
+    }
+    return identity === '1' ? '2' : '1';
+  }
+
   describe('lockPathFor', () => {
     it('should append .lock to the file path', () => {
       expect(lockPathFor('/path/to/file.json')).toBe('/path/to/file.json.lock');
@@ -443,7 +455,7 @@ describe('file-lock', () => {
         version: 2,
         pid: process.pid,
         processStartIdentity:
-          processStartIdentity === '1' ? '2' : '1',
+          differentComparableStartIdentity(processStartIdentity),
         nonce: '99999999-9999-4999-8999-999999999999',
         timestamp: Date.now() - 60_000,
       }));
@@ -637,7 +649,7 @@ describe('file-lock', () => {
           version: 2,
           pid: process.pid,
           processStartIdentity:
-            processStartIdentity === '1' ? '2' : '1',
+            differentComparableStartIdentity(processStartIdentity),
           nonce: '11111111-1111-4111-8111-111111111111',
           timestamp: Date.now() - 60_000,
         }),

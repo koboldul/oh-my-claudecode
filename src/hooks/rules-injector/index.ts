@@ -119,15 +119,17 @@ export function createRulesInjectorHook(workingDirectory: string) {
     sessionId: string,
     reservationId: string,
     rules: readonly PlannedRuleToInject[],
+    deadlineAt?: number,
   ): void {
-    commitInjectedRuleReservation(sessionId, reservationId, rules);
+    commitInjectedRuleReservation(sessionId, reservationId, rules, deadlineAt);
   }
 
   function releaseReservation(
     sessionId: string,
     reservationId: string,
+    deadlineAt?: number,
   ): void {
-    releaseInjectedRuleReservation(sessionId, reservationId);
+    releaseInjectedRuleReservation(sessionId, reservationId, deadlineAt);
   }
 
   /**
@@ -156,6 +158,7 @@ export function createRulesInjectorHook(workingDirectory: string) {
       toolName: string,
       filePath: string,
       sessionId: string,
+      deadlineAt?: number,
     ): RulesInjectionReservation => {
       if (!TRACKED_TOOLS.includes(toolName.toLowerCase())) {
         return { rules: [] };
@@ -164,6 +167,7 @@ export function createRulesInjectorHook(workingDirectory: string) {
       return reserveInjectedRules(
         sessionId,
         planFilePathRules(filePath),
+        deadlineAt,
       );
     },
 

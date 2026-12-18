@@ -71,20 +71,28 @@ export function referencesRootMcpConfig(value) {
 }
 function listHookScriptEntries() {
     const hooksJson = JSON.parse(readFileSync(HOOKS_JSON_PATH, 'utf-8'));
+    const copilotHooks = JSON.parse(readFileSync(COPILOT_HOOKS_JSON_PATH, 'utf-8'));
     const entries = new Set(['scripts/run.cjs']);
+    const addHook = (hook) => {
+        const texts = [hook.command, hook.bash, hook.powershell, ...(hook.args ?? [])];
+        for (const text of texts) {
+            if (typeof text !== 'string')
+                continue;
+            for (const match of text.matchAll(PLUGIN_SCRIPT_RE)) {
+                entries.add(match[1]);
+            }
+        }
+    };
     for (const eventHooks of Object.values(hooksJson.hooks ?? {})) {
         for (const matcherEntry of eventHooks) {
             for (const hook of matcherEntry.hooks ?? []) {
-                const texts = [hook.command, ...(hook.args ?? [])];
-                for (const text of texts) {
-                    if (typeof text !== 'string')
-                        continue;
-                    for (const match of text.matchAll(PLUGIN_SCRIPT_RE)) {
-                        entries.add(match[1]);
-                    }
-                }
+                addHook(hook);
             }
         }
+    }
+    for (const eventHooks of Object.values(copilotHooks.hooks ?? {})) {
+        for (const hook of eventHooks)
+            addHook(hook);
     }
     return [...entries].sort();
 }

@@ -309,16 +309,25 @@ export function surfaceOptionalHookFailure(error, {
   processRef = process,
   env = process.env,
 } = {}) {
-  const message = failureMessage(
-    hookName,
-    error,
-    'continuing without optional hook behavior',
-  );
-  writeLine(stderr, message);
+  reportOptionalHookFailure(error, { hookName, stderr });
   writeLine(
     stdout,
     JSON.stringify(env?.OMC_HOST === 'copilot' ? {} : { continue: true }),
   );
   processRef.exitCode = OPTIONAL_HOOK_FAILURE_EXIT_CODE;
   return OPTIONAL_HOOK_FAILURE_EXIT_CODE;
+}
+
+/**
+ * Report an optional processor failure without replacing other hook output.
+ */
+export function reportOptionalHookFailure(error, {
+  hookName,
+  stderr = process.stderr,
+} = {}) {
+  writeLine(stderr, failureMessage(
+    hookName,
+    error,
+    'continuing without optional hook behavior',
+  ));
 }

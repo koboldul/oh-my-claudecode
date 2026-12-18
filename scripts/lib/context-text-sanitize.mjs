@@ -47,9 +47,35 @@ function toText(value) {
   }
 }
 
-function neutralizeStructureMarkers(text) {
+// Track sorted UTF-16 boundaries through the same replacements as the text. A
+// boundary inside a replacement moves to its end, so delivery is conservative.
+function replaceTracking(text, pattern, replacer, offsets) {
+  if (!offsets?.length) return text.replace(pattern, replacer);
+  let next = 0;
+  let shift = 0;
+  const result = text.replace(pattern, (match, start) => {
+    while (next < offsets.length && offsets[next] <= start) {
+      offsets[next] += shift;
+      next += 1;
+    }
+    const replacement = replacer(match, start);
+    while (next < offsets.length && offsets[next] < start + match.length) {
+      offsets[next] = start + shift + replacement.length;
+      next += 1;
+    }
+    shift += replacement.length - match.length;
+    return replacement;
+  });
+  while (next < offsets.length) {
+    offsets[next] += shift;
+    next += 1;
+  }
+  return result;
+}
+
+function neutralizeStructureMarkers(text, offsets) {
   const lastClose = text.lastIndexOf('>');
-  return text.replace(STRUCTURE_MARKER, (marker, offset) => (offset < lastClose ? '<\\' : marker));
+  return replaceTracking(text, STRUCTURE_MARKER, (marker, offset) => (offset < lastClose ? '<\\' : marker), offsets);
 }
 
 function isHighSurrogate(code) {
@@ -75,14 +101,19 @@ export function cleanHostText(value, max = 500) {
 
 // Multi-line text (file contents, agent results): line feed and tab survive, every other removed character becomes a space,
 // structure markers are neutralized. No folding and no cutting.
-export function cleanTextBlock(value) {
+function cleanTextBlockWithOffsets(value, offsets) {
   try {
     return neutralizeStructureMarkers(
-      toText(value).replace(REMOVED_CHARACTERS, (ch) => (ch === '\t' || ch === '\n' ? ch : ' ')),
+      replaceTracking(toText(value), REMOVED_CHARACTERS, (ch) => (ch === '\t' || ch === '\n' ? ch : ' '), offsets),
+      offsets,
     );
   } catch {
     return '';
   }
+}
+
+export function cleanTextBlock(value) {
+  return cleanTextBlockWithOffsets(value);
 }
 
 // Identifiers (file names, paths, agent names, ids, commands) that a message names for the model are never cleaned: cleaning
@@ -133,19 +164,22 @@ export function escapeIdentifier(value, max = Infinity) {
 // occurrence of such a name in the block is written with escapeIdentifier, then the whole block is cleaned as text, so the
 // header and the notice name the file exactly and the document text is cleaned. A name that cleaning would not change
 // (no removed character, no marker start, no leading double quote) is left as it is. When a name was written as a JSON
-// string, one line at the end tells the model to decode it. The longest name wins where names overlap.
+// string, one line at the end tells the model to decode it. A caller composing several blocks may suppress that line and
+// append it once. The longest name wins where names overlap. Optional sorted offsets are updated in place through cleaning;
+// an offset inside a replacement advances to its end.
 const DECODE_NOTE = 'Note: a name in double quotes is a JSON string: its \\uXXXX escapes stand for characters that are not shown; decode them to get the exact name.';
 
-export function cleanTextBlockKeeping(value, identifiers) {
+export function cleanTextBlockKeeping(value, identifiers, includeDecodeNote = true, offsets) {
   try {
     const text = toText(value);
     const names = [...new Set((Array.isArray(identifiers) ? identifiers : []).map(toText))]
       .filter((name) => name !== '' && text.includes(name) && escapeIdentifier(name) !== name);
-    if (names.length === 0) return cleanTextBlock(text);
+    if (names.length === 0) return cleanTextBlockWithOffsets(text, offsets);
     // A name that the text already puts in double quotes (an attribute value, a quoted name) is replaced with its quotes, because
     // the written form is a quoted string itself.
-    const written = substituteText(text, names.flatMap((name) => [[`"${name}"`, escapeIdentifier(name)], [name, escapeIdentifier(name)]]));
-    return `${cleanTextBlock(written)}\n\n${DECODE_NOTE}`;
+    const written = substituteTextWithOffsets(text, names.flatMap((name) => [[`"${name}"`, escapeIdentifier(name)], [name, escapeIdentifier(name)]]), offsets);
+    const cleaned = cleanTextBlockWithOffsets(written, offsets);
+    return includeDecodeNote ? `${cleaned}\n\n${DECODE_NOTE}` : cleaned;
   } catch {
     return '';
   }
@@ -154,7 +188,7 @@ export function cleanTextBlockKeeping(value, identifiers) {
 // Replaces every occurrence of each text in `pairs` ([text, replacement]) in one pass; where two texts overlap, the longer wins.
 // A hook uses it to bound the text that a module quotes verbatim from a field the hook knows (an original task, a claim), or to
 // write a name in a form other than escapeIdentifier. Pairs that are not two texts, and texts that do not occur, are ignored.
-export function substituteText(value, pairs) {
+function substituteTextWithOffsets(value, pairs, offsets) {
   try {
     const text = toText(value);
     const replacements = new Map();
@@ -165,10 +199,14 @@ export function substituteText(value, pairs) {
     if (replacements.size === 0) return text;
     const pattern = new RegExp([...replacements.keys()].sort((first, second) => second.length - first.length)
       .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-    return text.replace(pattern, (found) => replacements.get(found));
+    return replaceTracking(text, pattern, (found) => replacements.get(found), offsets);
   } catch {
     return '';
   }
+}
+
+export function substituteText(value, pairs) {
+  return substituteTextWithOffsets(value, pairs);
 }
 
 function isLowSurrogate(code) {
